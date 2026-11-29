@@ -4,6 +4,7 @@ using Microsoft.Extensions.DependencyInjection;
 
 namespace Cdax.Core.Hosting;
 
+/// <summary>Registers modules with the host's service collection in dependency order.</summary>
 public static class CdaxModuleRegistration
 {
     /// <summary>

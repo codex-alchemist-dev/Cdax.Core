@@ -7,14 +7,29 @@ permissions:
   contents: read
 jobs:
   build-test:
+    name: build and test (${{ matrix.tfm }})
     runs-on: ubuntu-latest
+    # net12.0 is a preview line: its job is advisory and may fail without blocking the repository.
+    continue-on-error: ${{ matrix.advisory }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { sdk: '11.0.x', tfm: net11.0, advisory: false, pinned: true }
+          - { sdk: '10.0.x', tfm: net10.0, advisory: false, pinned: false }
+          - { sdk: '12.0.x', tfm: net12.0, advisory: true, pinned: false }
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      # global.json carries only the test runner setting. The SDK line comes from the matrix.
       - uses: actions/setup-dotnet@v4
         with:
-          global-json-file: global.json
-      - run: dotnet restore Cdax.Core.slnx
-      - run: dotnet format Cdax.Core.slnx --verify-no-changes --no-restore
-      - run: dotnet build Cdax.Core.slnx -c Release --no-restore
-      - run: dotnet test tests/Cdax.Core.Tests -c Release --no-build
-      - run: dotnet run -c Release --no-build --project samples/Cdax.Core.Sample
+          dotnet-version: ${{ matrix.sdk }}
+      - run: dotnet restore Cdax.Core.slnx -p:CdaxTargetFramework=${{ matrix.tfm }}
+      - name: Format check (stable line only)
+        if: matrix.pinned
+        run: dotnet format Cdax.Core.slnx --verify-no-changes --no-restore
+      - run: dotnet build Cdax.Core.slnx -c Release --no-restore -p:CdaxTargetFramework=${{ matrix.tfm }}
+      - run: dotnet test tests/Cdax.Core.Tests -c Release --no-build -p:CdaxTargetFramework=${{ matrix.tfm }}
+      - run: dotnet run -c Release --no-build --project samples/Cdax.Core.Sample -p:CdaxTargetFramework=${{ matrix.tfm }}
