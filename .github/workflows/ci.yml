@@ -27,7 +27,13 @@ jobs:
         with:
           dotnet-version: ${{ matrix.sdk }}
           dotnet-quality: ${{ matrix.quality }}
-      - run: dotnet restore Cdax.Core.slnx -p:TargetFrameworks=${{ matrix.tfm }} ${{ matrix.extra }}
+      # The .NET 11 row restores every line so the format check (which loads all targets) has assets for each.
+      - name: Restore (.NET 11 row, all lines)
+        if: matrix.tfm == 'net11.0'
+        run: dotnet restore Cdax.Core.slnx
+      - name: Restore (other rows)
+        if: matrix.tfm != 'net11.0'
+        run: dotnet restore Cdax.Core.slnx -p:TargetFrameworks=${{ matrix.tfm }} ${{ matrix.extra }}
       - name: Format check (.NET 11 row only)
         if: matrix.tfm == 'net11.0'
         run: dotnet format Cdax.Core.slnx --verify-no-changes --no-restore
