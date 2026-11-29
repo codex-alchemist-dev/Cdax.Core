@@ -15,21 +15,37 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { sdk: '11.0.x', tfm: net11.0, advisory: false, pinned: true }
-          - { sdk: '10.0.x', tfm: net10.0, advisory: false, pinned: false }
-          - { sdk: '12.0.x', tfm: net12.0, advisory: true, pinned: false }
+          - { sdk: '10.0.x', quality: 'ga', tfm: 'net10.0', advisory: false, extra: '' }
+          - { sdk: '11.0.x', quality: 'ga', tfm: 'net11.0', advisory: false, extra: '' }
+          - { sdk: '12.0.x', quality: 'preview', tfm: 'net12.0', advisory: true, extra: '-p:IncludeNet12=true' }
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       # global.json carries only the test runner setting. The SDK line comes from the matrix.
-      - uses: actions/setup-dotnet@v4
+      - id: setup
+        uses: actions/setup-dotnet@v4
+        # On the advisory preview row, a missing preview SDK skips the remaining steps instead of failing the job.
+        continue-on-error: ${{ matrix.advisory }}
         with:
           dotnet-version: ${{ matrix.sdk }}
-      - run: dotnet restore Cdax.Core.slnx -p:CdaxTargetFramework=${{ matrix.tfm }}
-      - name: Format check (stable line only)
-        if: matrix.pinned
+          dotnet-quality: ${{ matrix.quality }}
+      # The .NET 11 row restores every line so the format check (which loads all targets) has assets for each.
+      - name: Restore (.NET 11 row, all lines)
+        if: matrix.tfm == 'net11.0'
+        run: dotnet restore Cdax.Core.slnx
+      - name: Restore (other rows)
+        if: matrix.tfm != 'net11.0' && (matrix.advisory == false || steps.setup.outcome == 'success')
+        run: dotnet restore Cdax.Core.slnx -p:TargetFrameworks=${{ matrix.tfm }} ${{ matrix.extra }}
+      - name: Format check (.NET 11 row only)
+        if: matrix.tfm == 'net11.0'
         run: dotnet format Cdax.Core.slnx --verify-no-changes --no-restore
-      - run: dotnet build Cdax.Core.slnx -c Release --no-restore -p:CdaxTargetFramework=${{ matrix.tfm }}
-      - run: dotnet test tests/Cdax.Core.Tests -c Release --no-build -p:CdaxTargetFramework=${{ matrix.tfm }}
-      - run: dotnet run -c Release --no-build --project samples/Cdax.Core.Sample -p:CdaxTargetFramework=${{ matrix.tfm }}
+      - name: Build
+        if: matrix.advisory == false || steps.setup.outcome == 'success'
+        run: dotnet build Cdax.Core.slnx -c Release --no-restore -p:TargetFrameworks=${{ matrix.tfm }} ${{ matrix.extra }}
+      - name: Test
+        if: matrix.advisory == false || steps.setup.outcome == 'success'
+        run: dotnet test tests/Cdax.Core.Tests -c Release --no-build -p:TargetFrameworks=${{ matrix.tfm }} ${{ matrix.extra }}
+      - name: Sample
+        if: matrix.advisory == false || steps.setup.outcome == 'success'
+        run: dotnet run -c Release --no-build --project samples/Cdax.Core.Sample -p:TargetFrameworks=${{ matrix.tfm }} ${{ matrix.extra }}

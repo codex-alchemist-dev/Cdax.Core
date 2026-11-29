@@ -2,8 +2,6 @@
   <PropertyGroup>
     <!-- Product version. SemVer per library (docs/design/85 P-05). -->
     <VersionPrefix>0.1.0</VersionPrefix>
-    <!-- The target framework is pinned to the stable line by default. CI overrides it per matrix entry (net10.0, net11.0, net12.0). -->
-    <CdaxTargetFramework Condition="'$(CdaxTargetFramework)' == ''">net11.0</CdaxTargetFramework>
     <LangVersion>latest</LangVersion>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
@@ -22,6 +20,12 @@
     <IsAotCompatible>true</IsAotCompatible>
     <!-- Tests run on Microsoft.Testing.Platform on every SDK line, so the stable-line global.json pin is not needed for that. -->
     <TestingPlatformDotnetTestSupport>true</TestingPlatformDotnetTestSupport>
+  </PropertyGroup>
+  <PropertyGroup>
+    <!-- Day-zero rule (CLAUDE.md): every library builds for the LTS (net10.0) and the current stable (net11.0).
+         net12.0 is the advisory preview leg, added only when IncludeNet12 is set (CI preview row, needs the .NET 12 SDK). -->
+    <CdaxTargetFrameworks>net10.0;net11.0</CdaxTargetFrameworks>
+    <CdaxTargetFrameworks Condition="'$(IncludeNet12)' == 'true'">net10.0;net11.0;net12.0</CdaxTargetFrameworks>
   </PropertyGroup>
   <PropertyGroup Condition="!$(MSBuildProjectDirectory.Contains('/tests/')) And !$(MSBuildProjectDirectory.Contains('/samples/'))">
     <!-- Every public member of a library carries XML docs; missing ones are build errors (CS1591 under TreatWarningsAsErrors). -->
