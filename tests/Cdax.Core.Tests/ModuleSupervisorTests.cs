@@ -266,4 +266,80 @@ public sealed class ModuleSupervisorTests
             [TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(4), TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(5)],
             Enumerable.Range(1, 5).Select(policy.DelayBefore).ToList());
     }
+
+    [Fact]
+    public async Task A_throwing_observer_does_not_break_the_failing_call_or_the_restart()
+    {
+        var delay = new FakeDelay();
+        var supervisor = new ModuleSupervisor([Ok("a")], Policy(maxRestarts: 1), delay.Wait);
+        supervisor.Changed += (_, _) => throw new InvalidOperationException("observer broke");
+        await supervisor.StartAllAsync(TestContext.Current.CancellationToken);
+
+        var result = await supervisor.InvokeAsync<int>(
+            "a",
+            _ => Task.FromException<int>(new InvalidOperationException("work failed")),
+            TestContext.Current.CancellationToken);
+        await supervisor.WaitForRestartsAsync(TestContext.Current.CancellationToken);
+
+        Assert.NotNull(result.Error);
+        Assert.Equal(ModuleState.Healthy, supervisor.StateOf("a"));
+        Assert.NotNull(supervisor.ObserverFault);
+    }
+
+    [Fact]
+    public async Task Repeated_fail_and_recover_stops_at_the_recovery_cap_and_the_module_stays_failed()
+    {
+        var delay = new FakeDelay();
+        var abandoned = 0;
+        var supervisor = new ModuleSupervisor(
+            [Ok("a")],
+            new ContainmentPolicy { MaxRestarts = 1, MaxRecoveries = 2 },
+            delay.Wait);
+        supervisor.Changed += (_, e) =>
+        {
+            if (e.Kind == ModuleEventKind.RestartAbandoned)
+            {
+                abandoned++;
+            }
+        };
+        await supervisor.StartAllAsync(TestContext.Current.CancellationToken);
+
+        for (var i = 0; i < 2; i++)
+        {
+            await supervisor.InvokeAsync<int>(
+                "a",
+                _ => Task.FromException<int>(new InvalidOperationException("boom")),
+                TestContext.Current.CancellationToken);
+            await supervisor.WaitForRestartsAsync(TestContext.Current.CancellationToken);
+            Assert.Equal(ModuleState.Healthy, supervisor.StateOf("a"));
+        }
+
+        await supervisor.InvokeAsync<int>(
+            "a",
+            _ => Task.FromException<int>(new InvalidOperationException("boom")),
+            TestContext.Current.CancellationToken);
+        await supervisor.WaitForRestartsAsync(TestContext.Current.CancellationToken);
+
+        Assert.Equal(ModuleState.Failed, supervisor.StateOf("a"));
+        Assert.Equal(2, delay.Waits.Count);
+        Assert.Equal(1, abandoned);
+    }
+
+    [Fact]
+    public async Task A_started_module_whose_hard_dependency_fails_is_reported_blocked_not_started()
+    {
+        var supervisor = new ModuleSupervisor([Ok("a"), Ok("b", ["a"])], Policy(maxRestarts: 0));
+        await supervisor.StartAllAsync(TestContext.Current.CancellationToken);
+
+        await supervisor.InvokeAsync<int>(
+            "a",
+            _ => Task.FromException<int>(new InvalidOperationException("boom")),
+            TestContext.Current.CancellationToken);
+        var report = await supervisor.StartAllAsync(TestContext.Current.CancellationToken);
+        await supervisor.WaitForRestartsAsync(TestContext.Current.CancellationToken);
+
+        Assert.Equal(["a"], report.Failed);
+        Assert.Equal(["b"], report.Blocked);
+        Assert.Empty(report.Started);
+    }
 }

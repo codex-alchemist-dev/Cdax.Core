@@ -9,6 +9,8 @@ namespace Cdax.Core.Hosting;
 /// modules keep running. Native crashes are not caught here: they kill the process.
 /// </summary>
 /// <remarks>
+/// The contract is written up in Bazaar doc 85, section 4a (per-module containment). Restarts are capped per failure by
+/// <see cref="ContainmentPolicy.MaxRestarts"/> and across recoveries by <see cref="ContainmentPolicy.MaxRecoveries"/>.
 /// The supervisor does not stop blocked components itself. It reports them through <see cref="ImpactOf"/>, and <see cref="IsBlocked"/>
 /// refuses calls to them, so the host decides what to tear down. Disposing the supervisor cancels pending restarts and waits for them
 /// to stop; a module caught mid-restart stays in <see cref="ModuleState.Restarting"/>.
@@ -23,6 +25,8 @@ public sealed class ModuleSupervisor : IAsyncDisposable
     private readonly Dictionary<string, ModuleFailure> _failures = new(StringComparer.Ordinal);
     private readonly Dictionary<string, ComponentImpact> _impacts = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Task> _restarts = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, int> _recoveries = new(StringComparer.Ordinal);
+    private Exception? _observerFault;
     private readonly CancellationTokenSource _shutdown = new();
     private readonly ContainmentPolicy _policy;
     private readonly Func<TimeSpan, CancellationToken, Task> _delay;
@@ -59,6 +63,21 @@ public sealed class ModuleSupervisor : IAsyncDisposable
 
     /// <summary>Raised for every state transition and every failure, restart and abandonment, on the thread that caused it.</summary>
     public event EventHandler<ModuleEvent>? Changed;
+
+    /// <summary>
+    /// The last exception a <see cref="Changed"/> subscriber threw. It is contained: it never reaches the failing call or the restart
+    /// task. Null when no subscriber has thrown.
+    /// </summary>
+    public Exception? ObserverFault
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _observerFault;
+            }
+        }
+    }
 
     /// <summary>The module's current state.</summary>
     /// <exception cref="ArgumentException">The id is not a module this supervisor runs.</exception>
@@ -127,17 +146,19 @@ public sealed class ModuleSupervisor : IAsyncDisposable
         var blocked = new List<string>();
         foreach (var manifest in _ordered)
         {
-            switch (StateOf(manifest.Id))
+            var state = StateOf(manifest.Id);
+            if (state is ModuleState.Failed or ModuleState.Restarting)
             {
-                case ModuleState.Healthy or ModuleState.Degraded:
-                    started.Add(manifest.Id);
-                    break;
-                case ModuleState.Failed or ModuleState.Restarting:
-                    failed.Add(manifest.Id);
-                    break;
-                case ModuleState.Pending when IsBlocked(manifest.Id):
-                    blocked.Add(manifest.Id);
-                    break;
+                failed.Add(manifest.Id);
+            }
+            else if (IsBlocked(manifest.Id))
+            {
+                // A hard dependency is down, so this module is not started, whatever its own state says.
+                blocked.Add(manifest.Id);
+            }
+            else if (state is ModuleState.Healthy or ModuleState.Degraded)
+            {
+                started.Add(manifest.Id);
             }
         }
 
@@ -261,9 +282,11 @@ public sealed class ModuleSupervisor : IAsyncDisposable
         SetState(id, ModuleState.Failed);
 
         var impact = ComponentGraph.Impact(_ordered, id);
+        int recoveries;
         lock (_gate)
         {
             _impacts[id] = impact;
+            recoveries = _recoveries.GetValueOrDefault(id);
         }
 
         foreach (var degraded in impact.Degraded)
@@ -274,7 +297,16 @@ public sealed class ModuleSupervisor : IAsyncDisposable
             }
         }
 
-        ScheduleRestart(id);
+        if (recoveries >= _policy.MaxRecoveries)
+        {
+            // The flap cap is spent: this failure is final and the module stays failed.
+            Raise(ModuleEventKind.RestartAbandoned, id, recoveries, failure);
+        }
+        else
+        {
+            ScheduleRestart(id);
+        }
+
         return failure;
     }
 
@@ -321,6 +353,11 @@ public sealed class ModuleSupervisor : IAsyncDisposable
 
             if (await TryStartAsync(id, attempt, cancellationToken))
             {
+                lock (_gate)
+                {
+                    _recoveries[id] = _recoveries.GetValueOrDefault(id) + 1;
+                }
+
                 SetState(id, SoftDependencyDown(id) ? ModuleState.Degraded : ModuleState.Healthy);
                 ClearImpact(id);
                 Raise(ModuleEventKind.RestartSucceeded, id, attempt, null);
@@ -411,7 +448,29 @@ public sealed class ModuleSupervisor : IAsyncDisposable
     private void Raise(ModuleEventKind kind, string id, int attempt, ModuleFailure? failure)
     {
         var handler = Changed;
-        handler?.Invoke(this, new ModuleEvent(kind, id, StateOf(id), attempt, failure));
+        if (handler is null)
+        {
+            return;
+        }
+
+        var evt = new ModuleEvent(kind, id, StateOf(id), attempt, failure);
+        foreach (var subscriber in handler.GetInvocationList().Cast<EventHandler<ModuleEvent>>())
+        {
+            // A subscriber's exception is contained here: it must not reach the failing call or the restart task.
+#pragma warning disable CA1031 // An observer must not break the module boundary, by design.
+            try
+            {
+                subscriber(this, evt);
+            }
+            catch (Exception ex)
+            {
+                lock (_gate)
+                {
+                    _observerFault = ex;
+                }
+            }
+#pragma warning restore CA1031
+        }
     }
 
     private static bool IsDown(ModuleState state) =>
