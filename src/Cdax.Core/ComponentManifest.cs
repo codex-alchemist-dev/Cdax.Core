@@ -1,0 +1,38 @@
+namespace Cdax.Core;
+
+/// <summary>
+/// Declares one component: its identity, what it needs and what it provides.
+/// The kernel reads manifests before any component code runs, so a bad graph fails at start with the ids named.
+/// </summary>
+/// <param name="Id">Lowercase kebab-case, unique per install, stable across versions.</param>
+/// <param name="Version">SemVer of the component.</param>
+/// <param name="Kind">What the component is for.</param>
+/// <param name="DependsOn">Component ids this one needs. Each must be present and enabled.</param>
+/// <param name="Provides">Contract names this component implements, for example <c>storage:provider:sqlite</c>.</param>
+/// <param name="SoftDependsOn">
+/// Component ids this one uses when present. A missing soft dependency is not an error: the component runs without that
+/// feature. Soft edges never set start order and may form cycles (section 4.1). Null means none. Default is hard (<see cref="DependsOn"/>).
+/// </param>
+/// <param name="EnabledByDefault">
+/// The state when the operator set no <c>Cdax:Modules:&lt;id&gt;:Enabled</c> value. False makes the component
+/// optional: shipped, but not registered until switched on. An explicit setting wins either way. <see cref="ComponentGraph.Order"/>
+/// rejects false on a kernel component and on one that a default-on component hard-depends on.
+/// </param>
+public sealed record ComponentManifest(
+    string Id,
+    string Version,
+    ComponentKind Kind,
+    IReadOnlyList<string> DependsOn,
+    IReadOnlyList<string> Provides,
+    IReadOnlyList<string>? SoftDependsOn = null,
+    bool EnabledByDefault = true)
+{
+    /// <summary>The soft dependencies, never null.</summary>
+    public IReadOnlyList<string> Soft => SoftDependsOn ?? [];
+
+    /// <summary>
+    /// Migration namespace folder name: the id with <c>-</c> replaced by <c>_</c>, so each component owns its own SQL
+    /// under a name that survives the embedded-resource naming. Ids are kebab-case and cannot contain <c>_</c>, so this is one-to-one.
+    /// </summary>
+    public string MigrationNamespace => Id.Replace('-', '_');
+}

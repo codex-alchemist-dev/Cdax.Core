@@ -1,0 +1,20 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  build-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - run: dotnet restore Cdax.Core.slnx
+      - run: dotnet format Cdax.Core.slnx --verify-no-changes --no-restore
+      - run: dotnet build Cdax.Core.slnx -c Release --no-restore
+      - run: dotnet test tests/Cdax.Core.Tests -c Release --no-build
+      - run: dotnet run -c Release --no-build --project samples/Cdax.Core.Sample

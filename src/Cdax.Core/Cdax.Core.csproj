@@ -1,0 +1,8 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <PackageLicenseExpression>AGPL-3.0-only</PackageLicenseExpression>
+    <IsAotCompatible>true</IsAotCompatible>
+    <Description>CDAX Core: generic principal and scope types, the module manifest and dependency ordering. No package dependencies.</Description>
+  </PropertyGroup>
+</Project>

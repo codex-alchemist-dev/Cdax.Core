@@ -1,0 +1,12 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Cdax.Core/Cdax.Core.csproj" />
+    <Project Path="src/Cdax.Core.Hosting/Cdax.Core.Hosting.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Cdax.Core.Tests/Cdax.Core.Tests.csproj" />
+  </Folder>
+  <Folder Name="/samples/">
+    <Project Path="samples/Cdax.Core.Sample/Cdax.Core.Sample.csproj" />
+  </Folder>
+</Solution>
