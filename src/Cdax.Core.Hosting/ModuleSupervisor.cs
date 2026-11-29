@@ -5,14 +5,15 @@ namespace Cdax.Core.Hosting;
 /// <summary>
 /// Runs modules behind managed-failure boundaries. A managed exception thrown by a module's start or by work run through
 /// <see cref="InvokeAsync{T}"/> is caught here and recorded as a <see cref="ModuleFailure"/>. The failed module is restarted with
-/// bounded backoff; the others keep running. Native crashes are not caught here: they kill the process.
+/// bounded backoff on a background task the supervisor owns, so the call that triggered the failure never waits for it. Other
+/// modules keep running. Native crashes are not caught here: they kill the process.
 /// </summary>
 /// <remarks>
 /// The supervisor does not stop blocked components itself. It reports them through <see cref="ImpactOf"/>, and <see cref="IsBlocked"/>
-/// refuses calls to them, so the host decides what to tear down. A restart waits out its backoff inside the call that triggered
-/// it, so a caller that must not wait should run that call from a background task.
+/// refuses calls to them, so the host decides what to tear down. Disposing the supervisor cancels pending restarts and waits for them
+/// to stop; a module caught mid-restart stays in <see cref="ModuleState.Restarting"/>.
 /// </remarks>
-public sealed class ModuleSupervisor
+public sealed class ModuleSupervisor : IAsyncDisposable
 {
     private readonly object _gate = new();
     private readonly IReadOnlyList<ComponentManifest> _ordered;
@@ -21,8 +22,11 @@ public sealed class ModuleSupervisor
     private readonly Dictionary<string, ModuleState> _states = new(StringComparer.Ordinal);
     private readonly Dictionary<string, ModuleFailure> _failures = new(StringComparer.Ordinal);
     private readonly Dictionary<string, ComponentImpact> _impacts = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Task> _restarts = new(StringComparer.Ordinal);
+    private readonly CancellationTokenSource _shutdown = new();
     private readonly ContainmentPolicy _policy;
     private readonly Func<TimeSpan, CancellationToken, Task> _delay;
+    private bool _stopping;
 
     /// <summary>Creates the supervisor and checks the graph.</summary>
     /// <param name="modules">The enabled modules. Each id must be unique.</param>
@@ -101,32 +105,39 @@ public sealed class ModuleSupervisor
     }
 
     /// <summary>
-    /// Starts every module in dependency order. A module whose start fails is restarted within the policy. A module that is blocked
-    /// by a failed or unstarted dependency is not started.
+    /// Starts every pending module in dependency order. A module whose start fails is restarted in the background within the policy;
+    /// this call does not wait for that. A pending module blocked by a down dependency is not started, and a later call starts it
+    /// once the dependency is healthy again.
     /// </summary>
     /// <param name="cancellationToken">Stops the start. Cancellation is not a module failure and is rethrown.</param>
+    /// <returns>The state of every module when the call returns.</returns>
     public async Task<StartReport> StartAllAsync(CancellationToken cancellationToken = default)
     {
-        var started = new List<string>();
-        var failed = new List<string>();
-        var blocked = new List<string>();
-
         foreach (var manifest in _ordered)
         {
             var id = manifest.Id;
-            if (IsBlocked(id))
+            if (StateOf(id) == ModuleState.Pending && !IsBlocked(id))
             {
-                blocked.Add(id);
-                continue;
+                await StartOneAsync(id, cancellationToken);
             }
+        }
 
-            if (await StartOneAsync(id, cancellationToken))
+        var started = new List<string>();
+        var failed = new List<string>();
+        var blocked = new List<string>();
+        foreach (var manifest in _ordered)
+        {
+            switch (StateOf(manifest.Id))
             {
-                started.Add(id);
-            }
-            else
-            {
-                failed.Add(id);
+                case ModuleState.Healthy or ModuleState.Degraded:
+                    started.Add(manifest.Id);
+                    break;
+                case ModuleState.Failed or ModuleState.Restarting:
+                    failed.Add(manifest.Id);
+                    break;
+                case ModuleState.Pending when IsBlocked(manifest.Id):
+                    blocked.Add(manifest.Id);
+                    break;
             }
         }
 
@@ -135,8 +146,8 @@ public sealed class ModuleSupervisor
 
     /// <summary>
     /// Runs work owned by a module behind its boundary. A managed exception becomes the result's <see cref="ContainedResult{T}.Error"/>
-    /// and is never rethrown. The failure is handled as in start: the module is restarted within the policy before this returns.
-    /// A module that is blocked, failed or restarting is refused without running the work.
+    /// and is never rethrown. The module is restarted in the background, so this returns without waiting for the restart.
+    /// A module that is blocked, failed, restarting or pending is refused without running the work.
     /// </summary>
     /// <param name="moduleId">The module whose boundary this is.</param>
     /// <param name="work">The work to run.</param>
@@ -174,15 +185,54 @@ public sealed class ModuleSupervisor
         catch (Exception ex)
 #pragma warning restore CA1031
         {
-            var failure = await HandleFailureAsync(id, ex, cancellationToken);
+            var failure = HandleFailure(id, ex);
             return new ContainedResult<T>(default, failure);
         }
+    }
+
+    /// <summary>Waits until no restart is in flight. Hosts and tests use it to observe the outcome of background restarts.</summary>
+    /// <param name="cancellationToken">Stops the wait. The restarts keep running.</param>
+    public async Task WaitForRestartsAsync(CancellationToken cancellationToken = default)
+    {
+        while (true)
+        {
+            Task[] pending;
+            lock (_gate)
+            {
+                pending = _restarts.Values.ToArray();
+            }
+
+            if (pending.Length == 0)
+            {
+                return;
+            }
+
+            await Task.WhenAll(pending).WaitAsync(cancellationToken);
+        }
+    }
+
+    /// <summary>
+    /// Stops the supervisor: cancels every pending restart and waits for the restart tasks to finish. Calls made after this
+    /// still run, but no new restart is scheduled.
+    /// </summary>
+    public async ValueTask DisposeAsync()
+    {
+        Task[] pending;
+        lock (_gate)
+        {
+            _stopping = true;
+            pending = _restarts.Values.ToArray();
+        }
+
+        await _shutdown.CancelAsync();
+        await Task.WhenAll(pending).ContinueWith(static _ => { }, TaskScheduler.Default);
+        _shutdown.Dispose();
     }
 
     private static ContainedResult<T> Refused<T>(string id, string kind, string message) =>
         new(default, new ModuleFailure(id, kind, message));
 
-    private async Task<bool> StartOneAsync(string id, CancellationToken cancellationToken)
+    private async Task StartOneAsync(string id, CancellationToken cancellationToken)
     {
 #pragma warning disable CA1031 // A module boundary must contain any managed exception, by design.
         try
@@ -195,16 +245,16 @@ public sealed class ModuleSupervisor
         }
         catch (Exception ex)
         {
-            await HandleFailureAsync(id, ex, cancellationToken);
-            return StateOf(id) == ModuleState.Healthy || StateOf(id) == ModuleState.Degraded;
+            HandleFailure(id, ex);
+            return;
         }
 #pragma warning restore CA1031
 
         SetState(id, SoftDependencyDown(id) ? ModuleState.Degraded : ModuleState.Healthy);
-        return true;
     }
 
-    private async Task<ModuleFailure> HandleFailureAsync(string id, Exception ex, CancellationToken cancellationToken)
+    /// <summary>Records the failure, applies its impact, and schedules the restart. Returns without waiting for the restart.</summary>
+    private ModuleFailure HandleFailure(string id, Exception ex)
     {
         var failure = new ModuleFailure(id, ex.GetType().FullName ?? ex.GetType().Name, ex.Message);
         RecordFailure(id, failure, attempt: 0);
@@ -224,11 +274,44 @@ public sealed class ModuleSupervisor
             }
         }
 
-        await RecoverAsync(id, cancellationToken);
+        ScheduleRestart(id);
         return failure;
     }
 
-    private async Task<bool> RecoverAsync(string id, CancellationToken cancellationToken)
+    private void ScheduleRestart(string id)
+    {
+        lock (_gate)
+        {
+            if (_stopping || _restarts.ContainsKey(id))
+            {
+                return;
+            }
+
+            // The finally in RestartInBackgroundAsync takes this same lock, so the entry is in place before it can remove itself.
+            _restarts[id] = Task.Run(() => RestartInBackgroundAsync(id));
+        }
+    }
+
+    private async Task RestartInBackgroundAsync(string id)
+    {
+        try
+        {
+            await RecoverAsync(id, _shutdown.Token);
+        }
+        catch (OperationCanceledException) when (_shutdown.IsCancellationRequested)
+        {
+            // Disposed mid-restart: the module keeps its Restarting state and the task ends quietly.
+        }
+        finally
+        {
+            lock (_gate)
+            {
+                _restarts.Remove(id);
+            }
+        }
+    }
+
+    private async Task RecoverAsync(string id, CancellationToken cancellationToken)
     {
         for (var attempt = 1; attempt <= _policy.MaxRestarts; attempt++)
         {
@@ -236,18 +319,16 @@ public sealed class ModuleSupervisor
             SetState(id, ModuleState.Restarting);
             Raise(ModuleEventKind.RestartAttempted, id, attempt, LastFailure(id));
 
-            var restarted = await TryStartAsync(id, attempt, cancellationToken);
-            if (restarted)
+            if (await TryStartAsync(id, attempt, cancellationToken))
             {
                 SetState(id, SoftDependencyDown(id) ? ModuleState.Degraded : ModuleState.Healthy);
                 ClearImpact(id);
                 Raise(ModuleEventKind.RestartSucceeded, id, attempt, null);
-                return true;
+                return;
             }
         }
 
         Raise(ModuleEventKind.RestartAbandoned, id, _policy.MaxRestarts, LastFailure(id));
-        return false;
     }
 
     private async Task<bool> TryStartAsync(string id, int attempt, CancellationToken cancellationToken)

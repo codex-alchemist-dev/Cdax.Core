@@ -36,6 +36,7 @@ public sealed class ModuleSupervisorTests
             Policy(maxRestarts: 0));
 
         var report = await supervisor.StartAllAsync(TestContext.Current.CancellationToken);
+        await supervisor.WaitForRestartsAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(["b", "c", "d"], report.Started);
         Assert.Equal(["a"], report.Failed);
@@ -56,6 +57,7 @@ public sealed class ModuleSupervisorTests
             Policy(maxRestarts: 0));
 
         var report = await supervisor.StartAllAsync(TestContext.Current.CancellationToken);
+        await supervisor.WaitForRestartsAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(["x"], report.Blocked);
         Assert.Equal(0, started);
@@ -107,6 +109,7 @@ public sealed class ModuleSupervisorTests
             delay.Wait);
 
         var report = await supervisor.StartAllAsync(TestContext.Current.CancellationToken);
+        await supervisor.WaitForRestartsAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(["a"], report.Failed);
         Assert.Equal(4, attempts);
@@ -134,9 +137,9 @@ public sealed class ModuleSupervisorTests
             Policy(maxRestarts: 3),
             (_, _) => Task.CompletedTask);
 
-        var report = await supervisor.StartAllAsync(TestContext.Current.CancellationToken);
+        await supervisor.StartAllAsync(TestContext.Current.CancellationToken);
+        await supervisor.WaitForRestartsAsync(TestContext.Current.CancellationToken);
 
-        Assert.Equal(["a"], report.Started);
         Assert.Equal(ModuleState.Healthy, supervisor.StateOf("a"));
         Assert.Null(supervisor.ImpactOf("a"));
     }
@@ -162,6 +165,7 @@ public sealed class ModuleSupervisorTests
         supervisor.Changed += (_, e) => events.Add(e);
 
         await supervisor.StartAllAsync(TestContext.Current.CancellationToken);
+        await supervisor.WaitForRestartsAsync(TestContext.Current.CancellationToken);
 
         var states = events
             .Where(e => e.Kind == ModuleEventKind.StateChanged)
@@ -184,11 +188,62 @@ public sealed class ModuleSupervisorTests
         supervisor.Changed += (_, e) => events.Add(e);
 
         await supervisor.StartAllAsync(TestContext.Current.CancellationToken);
+        await supervisor.WaitForRestartsAsync(TestContext.Current.CancellationToken);
 
         Assert.Single(events, e => e.Kind == ModuleEventKind.RestartAbandoned);
         Assert.Equal(ModuleState.Failed, supervisor.StateOf("a"));
         var refused = await supervisor.InvokeAsync("a", _ => Task.FromResult(1), TestContext.Current.CancellationToken);
         Assert.Equal("Unavailable", refused.Error!.ExceptionType);
+    }
+
+    [Fact]
+    public async Task Restart_runs_in_the_background_and_does_not_block_the_failing_call()
+    {
+        var release = new TaskCompletionSource();
+        var attempts = 0;
+        var supervisor = new ModuleSupervisor(
+            [new ModuleEntry(M("a"), _ =>
+            {
+                attempts++;
+                return Task.CompletedTask;
+            })],
+            Policy(maxRestarts: 2),
+            (_, token) => release.Task.WaitAsync(token));
+        await supervisor.StartAllAsync(TestContext.Current.CancellationToken);
+
+        // The restart is parked on the backoff gate, so a failing call must return before it runs.
+        var failed = await supervisor.InvokeAsync<int>(
+            "a",
+            _ => throw new InvalidOperationException("boom"),
+            TestContext.Current.CancellationToken);
+
+        Assert.False(failed.Ok);
+        Assert.Equal(ModuleState.Failed, supervisor.StateOf("a"));
+        Assert.Equal(1, attempts);
+
+        release.SetResult();
+        await supervisor.WaitForRestartsAsync(TestContext.Current.CancellationToken);
+
+        Assert.Equal(ModuleState.Healthy, supervisor.StateOf("a"));
+        Assert.Equal(2, attempts);
+        await supervisor.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task Dispose_cancels_a_pending_restart_and_returns_promptly()
+    {
+        var supervisor = new ModuleSupervisor(
+            [AlwaysThrows("a")],
+            Policy(maxRestarts: 3),
+            (_, token) => Task.Delay(Timeout.InfiniteTimeSpan, token));
+        await supervisor.StartAllAsync(TestContext.Current.CancellationToken);
+
+        var dispose = supervisor.DisposeAsync().AsTask();
+        await dispose.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+
+        Assert.True(dispose.IsCompletedSuccessfully);
+        await supervisor.WaitForRestartsAsync(TestContext.Current.CancellationToken);
+        Assert.Equal(ModuleState.Failed, supervisor.StateOf("a"));
     }
 
     [Fact]
