@@ -23,7 +23,10 @@ jobs:
         with:
           persist-credentials: false
       # global.json carries only the test runner setting. The SDK line comes from the matrix.
-      - uses: actions/setup-dotnet@v4
+      - id: setup
+        uses: actions/setup-dotnet@v4
+        # On the advisory preview row, a missing preview SDK skips the remaining steps instead of failing the job.
+        continue-on-error: ${{ matrix.advisory }}
         with:
           dotnet-version: ${{ matrix.sdk }}
           dotnet-quality: ${{ matrix.quality }}
@@ -32,11 +35,17 @@ jobs:
         if: matrix.tfm == 'net11.0'
         run: dotnet restore Cdax.Core.slnx
       - name: Restore (other rows)
-        if: matrix.tfm != 'net11.0'
+        if: matrix.tfm != 'net11.0' && (matrix.advisory == false || steps.setup.outcome == 'success')
         run: dotnet restore Cdax.Core.slnx -p:TargetFrameworks=${{ matrix.tfm }} ${{ matrix.extra }}
       - name: Format check (.NET 11 row only)
         if: matrix.tfm == 'net11.0'
         run: dotnet format Cdax.Core.slnx --verify-no-changes --no-restore
-      - run: dotnet build Cdax.Core.slnx -c Release --no-restore -p:TargetFrameworks=${{ matrix.tfm }} ${{ matrix.extra }}
-      - run: dotnet test tests/Cdax.Core.Tests -c Release --no-build -p:TargetFrameworks=${{ matrix.tfm }} ${{ matrix.extra }}
-      - run: dotnet run -c Release --no-build --project samples/Cdax.Core.Sample -p:TargetFrameworks=${{ matrix.tfm }} ${{ matrix.extra }}
+      - name: Build
+        if: matrix.advisory == false || steps.setup.outcome == 'success'
+        run: dotnet build Cdax.Core.slnx -c Release --no-restore -p:TargetFrameworks=${{ matrix.tfm }} ${{ matrix.extra }}
+      - name: Test
+        if: matrix.advisory == false || steps.setup.outcome == 'success'
+        run: dotnet test tests/Cdax.Core.Tests -c Release --no-build -p:TargetFrameworks=${{ matrix.tfm }} ${{ matrix.extra }}
+      - name: Sample
+        if: matrix.advisory == false || steps.setup.outcome == 'success'
+        run: dotnet run -c Release --no-build --project samples/Cdax.Core.Sample -p:TargetFrameworks=${{ matrix.tfm }} ${{ matrix.extra }}
