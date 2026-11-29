@@ -1,8 +1,10 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFramework>net11.0</TargetFramework>
-    <PackageLicenseExpression>AGPL-3.0-only</PackageLicenseExpression>
-    <IsAotCompatible>true</IsAotCompatible>
-    <Description>CDAX Core: generic principal and scope types, the module manifest and dependency ordering. No package dependencies.</Description>
+    <TargetFramework>$(CdaxTargetFramework)</TargetFramework>
+    <Description>CDAX Core: generic principal and scope types, the module manifest, dependency ordering and hybrid logical clocks. No package dependencies.</Description>
+    <PackageTags>cdax;modules;principal;scope;hybrid-logical-clock</PackageTags>
   </PropertyGroup>
+  <ItemGroup>
+    <None Include="..\..\README.md" Pack="true" PackagePath="\" />
+  </ItemGroup>
 </Project>

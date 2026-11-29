@@ -1,7 +1,9 @@
 <Project>
   <PropertyGroup>
-    <!-- Product version. SemVer per library (doc 85 P-05). -->
+    <!-- Product version. SemVer per library (docs/design/85 P-05). -->
     <VersionPrefix>0.1.0</VersionPrefix>
+    <!-- The target framework is pinned to the stable line by default. CI overrides it per matrix entry (net10.0, net11.0, net12.0). -->
+    <CdaxTargetFramework Condition="'$(CdaxTargetFramework)' == ''">net11.0</CdaxTargetFramework>
     <LangVersion>latest</LangVersion>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
@@ -12,8 +14,17 @@
     <ContinuousIntegrationBuild Condition="'$(CI)' == 'true'">true</ContinuousIntegrationBuild>
     <Authors>The Bazaar Authors</Authors>
     <Copyright>Copyright (c) 2026 The Bazaar Authors</Copyright>
-    <RepositoryUrl>https://github.com/codex-alchemist-dev/Cdax.Core</RepositoryUrl>
+    <RepositoryUrl>https://github.com/codex-alchemist-dev/cdax.core</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
+    <PackageProjectUrl>https://github.com/codex-alchemist-dev/cdax.core</PackageProjectUrl>
     <PackageLicenseExpression>AGPL-3.0-only</PackageLicenseExpression>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <IsAotCompatible>true</IsAotCompatible>
+    <!-- Tests run on Microsoft.Testing.Platform on every SDK line, so the stable-line global.json pin is not needed for that. -->
+    <TestingPlatformDotnetTestSupport>true</TestingPlatformDotnetTestSupport>
+  </PropertyGroup>
+  <PropertyGroup Condition="!$(MSBuildProjectDirectory.Contains('/tests/')) And !$(MSBuildProjectDirectory.Contains('/samples/'))">
+    <!-- Every public member of a library carries XML docs; missing ones are build errors (CS1591 under TreatWarningsAsErrors). -->
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
   </PropertyGroup>
 </Project>

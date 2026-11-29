@@ -13,6 +13,14 @@ namespace Cdax.Core;
 /// Component ids this one uses when present. A missing soft dependency is not an error: the component runs without that
 /// feature. Soft edges never set start order and may form cycles (section 4.1). Null means none. Default is hard (<see cref="DependsOn"/>).
 /// </param>
+/// <param name="Family">
+/// An optional grouping label for related components (for example <c>storage</c>). It has no behaviour: a component may never
+/// name another family's ids in <paramref name="DependsOn"/> by convention, which a host's architecture tests can enforce.
+/// </param>
+/// <param name="DataAuthority">
+/// Optional declarative list of the data classes this component is the authoritative copy for, when more than one copy exists
+/// (install, tenant or sub-unit). A sync engine or installer may read it; the kernel does not act on it.
+/// </param>
 /// <param name="EnabledByDefault">
 /// The state when the operator set no <c>Cdax:Modules:&lt;id&gt;:Enabled</c> value. False makes the component
 /// optional: shipped, but not registered until switched on. An explicit setting wins either way. <see cref="ComponentGraph.Order"/>
@@ -25,7 +33,9 @@ public sealed record ComponentManifest(
     IReadOnlyList<string> DependsOn,
     IReadOnlyList<string> Provides,
     IReadOnlyList<string>? SoftDependsOn = null,
-    bool EnabledByDefault = true)
+    bool EnabledByDefault = true,
+    string? Family = null,
+    IReadOnlyList<string>? DataAuthority = null)
 {
     /// <summary>The soft dependencies, never null.</summary>
     public IReadOnlyList<string> Soft => SoftDependsOn ?? [];
