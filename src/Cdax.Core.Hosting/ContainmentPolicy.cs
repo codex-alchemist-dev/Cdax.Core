@@ -15,11 +15,18 @@ public sealed record ContainmentPolicy
     /// <summary>The longest delay any single restart attempt waits.</summary>
     public TimeSpan MaxDelay { get; init; } = TimeSpan.FromSeconds(30);
 
+    /// <summary>
+    /// How many successful recoveries a module gets over the supervisor's lifetime. Once a module has recovered this many times,
+    /// its next failure is final: no restart is scheduled and it stays failed. Zero means no automatic restart at all.
+    /// </summary>
+    public int MaxRecoveries { get; init; } = 5;
+
     /// <summary>Checks the values. Called by the supervisor before it runs anything.</summary>
     /// <exception cref="ArgumentOutOfRangeException">A value is out of range.</exception>
     public void Validate()
     {
         ArgumentOutOfRangeException.ThrowIfNegative(MaxRestarts);
+        ArgumentOutOfRangeException.ThrowIfNegative(MaxRecoveries);
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(BaseDelay, TimeSpan.Zero);
         ArgumentOutOfRangeException.ThrowIfLessThan(MaxDelay, BaseDelay);
     }
