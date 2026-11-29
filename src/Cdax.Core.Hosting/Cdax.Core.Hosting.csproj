@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFramework>$(CdaxTargetFramework)</TargetFramework>
+    <TargetFrameworks>$(CdaxTargetFrameworks)</TargetFrameworks>
     <Description>Microsoft.Extensions adapter for Cdax.Core: registers enabled modules in dependency order.</Description>
     <PackageTags>cdax;modules;dependency-injection</PackageTags>
   </PropertyGroup>

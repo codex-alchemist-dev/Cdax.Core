@@ -119,7 +119,7 @@ dotnet run -c Release --project samples/Cdax.Core.Sample
 dotnet format Cdax.Core.slnx --verify-no-changes
 ```
 
-To build for another line, pass `-p:CdaxTargetFramework=net10.0` (or `net12.0`) with that SDK installed. CI runs all three lines.
+Libraries multi-target `net10.0` (LTS) and `net11.0` (stable). To build one line, pass `-p:TargetFrameworks=net10.0` with that SDK installed. Add `-p:IncludeNet12=true` with the .NET 12 preview SDK for the advisory net12.0 leg. CI runs all three lines.
 
 ## Projects
 

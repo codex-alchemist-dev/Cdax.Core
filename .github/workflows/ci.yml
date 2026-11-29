@@ -15,9 +15,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { sdk: '11.0.x', tfm: net11.0, advisory: false, pinned: true }
-          - { sdk: '10.0.x', tfm: net10.0, advisory: false, pinned: false }
-          - { sdk: '12.0.x', tfm: net12.0, advisory: true, pinned: false }
+          - { sdk: '10.0.x', quality: 'ga', tfm: 'net10.0', advisory: false, extra: '' }
+          - { sdk: '11.0.x', quality: 'ga', tfm: 'net11.0', advisory: false, extra: '' }
+          - { sdk: '12.0.x', quality: 'preview', tfm: 'net12.0', advisory: true, extra: '-p:IncludeNet12=true' }
     steps:
       - uses: actions/checkout@v4
         with:
@@ -26,10 +26,11 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: ${{ matrix.sdk }}
-      - run: dotnet restore Cdax.Core.slnx -p:CdaxTargetFramework=${{ matrix.tfm }}
-      - name: Format check (stable line only)
-        if: matrix.pinned
+          dotnet-quality: ${{ matrix.quality }}
+      - run: dotnet restore Cdax.Core.slnx -p:TargetFrameworks=${{ matrix.tfm }} ${{ matrix.extra }}
+      - name: Format check (.NET 11 row only)
+        if: matrix.tfm == 'net11.0'
         run: dotnet format Cdax.Core.slnx --verify-no-changes --no-restore
-      - run: dotnet build Cdax.Core.slnx -c Release --no-restore -p:CdaxTargetFramework=${{ matrix.tfm }}
-      - run: dotnet test tests/Cdax.Core.Tests -c Release --no-build -p:CdaxTargetFramework=${{ matrix.tfm }}
-      - run: dotnet run -c Release --no-build --project samples/Cdax.Core.Sample -p:CdaxTargetFramework=${{ matrix.tfm }}
+      - run: dotnet build Cdax.Core.slnx -c Release --no-restore -p:TargetFrameworks=${{ matrix.tfm }} ${{ matrix.extra }}
+      - run: dotnet test tests/Cdax.Core.Tests -c Release --no-build -p:TargetFrameworks=${{ matrix.tfm }} ${{ matrix.extra }}
+      - run: dotnet run -c Release --no-build --project samples/Cdax.Core.Sample -p:TargetFrameworks=${{ matrix.tfm }} ${{ matrix.extra }}

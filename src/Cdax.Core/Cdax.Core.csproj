@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFramework>$(CdaxTargetFramework)</TargetFramework>
+    <TargetFrameworks>$(CdaxTargetFrameworks)</TargetFrameworks>
     <Description>CDAX Core: generic principal and scope types, the module manifest, dependency ordering and hybrid logical clocks. No package dependencies.</Description>
     <PackageTags>cdax;modules;principal;scope;hybrid-logical-clock</PackageTags>
   </PropertyGroup>
