@@ -19,6 +19,9 @@ public sealed class ModuleSupervisor : IAsyncDisposable
 {
     private readonly object _gate = new();
     private readonly IReadOnlyList<ComponentManifest> _ordered;
+    private readonly IReadOnlyList<StartGroup> _plan;
+    private readonly Dictionary<string, int> _groupOf = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, TaskCompletionSource> _ready = new(StringComparer.Ordinal);
     private readonly Dictionary<string, ComponentManifest> _manifests = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Func<CancellationToken, Task>> _starts = new(StringComparer.Ordinal);
     private readonly Dictionary<string, ModuleState> _states = new(StringComparer.Ordinal);
@@ -48,7 +51,16 @@ public sealed class ModuleSupervisor : IAsyncDisposable
         _delay = delay ?? ((duration, token) => Task.Delay(duration, token));
 
         var entries = modules.ToList();
-        _ordered = ComponentGraph.Order(entries.Select(e => e.Manifest));
+        _plan = ComponentGraph.Plan(entries.Select(e => e.Manifest));
+        _ordered = _plan.SelectMany(g => g.Manifests).ToList();
+        for (var i = 0; i < _plan.Count; i++)
+        {
+            foreach (var member in _plan[i].Manifests)
+            {
+                _groupOf[member.Id] = i;
+            }
+        }
+
         foreach (var entry in entries)
         {
             _starts[entry.Manifest.Id] = entry.Start;
@@ -58,6 +70,7 @@ public sealed class ModuleSupervisor : IAsyncDisposable
         {
             _manifests[manifest.Id] = manifest;
             _states[manifest.Id] = ModuleState.Pending;
+            _ready[manifest.Id] = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         }
     }
 
@@ -111,17 +124,29 @@ public sealed class ModuleSupervisor : IAsyncDisposable
     }
 
     /// <summary>
-    /// Whether the module must not run: a hard dependency is pending, failed or restarting. Transitive, because a module that is
-    /// not running is itself pending.
+    /// Whether the module must not run: a hard dependency outside its cycle is pending, failed or restarting. Transitive, because a
+    /// module that is not running is itself pending. A hard dependency on a member of the module's own cycle never blocks; the
+    /// module runs degraded without it.
     /// </summary>
     public bool IsBlocked(string moduleId)
     {
         var manifest = _manifests[Known(moduleId)];
         lock (_gate)
         {
-            return manifest.DependsOn.Any(dependency => IsDown(_states[dependency]));
+            return manifest.DependsOn.Any(dependency => _groupOf[dependency] != _groupOf[moduleId] && IsDown(_states[dependency]));
         }
     }
+
+    /// <summary>
+    /// Completes when the module has started successfully, at the first start or after a restart. A module in a cycle of mutual
+    /// dependencies can use it to wait for a partner that starts at the same time. It never completes for a module that never
+    /// becomes ready, so callers pass a token or rely on <see cref="ContainmentPolicy.CycleStartTimeout"/>.
+    /// </summary>
+    /// <param name="moduleId">The module to wait for.</param>
+    /// <param name="cancellationToken">Stops the wait.</param>
+    /// <exception cref="ArgumentException">The id is not a module this supervisor runs.</exception>
+    public Task WhenReadyAsync(string moduleId, CancellationToken cancellationToken = default) =>
+        _ready[Known(moduleId)].Task.WaitAsync(cancellationToken);
 
     /// <summary>
     /// Starts every pending module in dependency order. A module whose start fails is restarted in the background within the policy;
@@ -132,13 +157,21 @@ public sealed class ModuleSupervisor : IAsyncDisposable
     /// <returns>The state of every module when the call returns.</returns>
     public async Task<StartReport> StartAllAsync(CancellationToken cancellationToken = default)
     {
-        foreach (var manifest in _ordered)
+        foreach (var group in _plan)
         {
-            var id = manifest.Id;
-            if (StateOf(id) == ModuleState.Pending && !IsBlocked(id))
+            if (!group.IsCycle)
             {
-                await StartOneAsync(id, cancellationToken);
+                var id = group.Manifests[0].Id;
+                if (StateOf(id) == ModuleState.Pending && !IsBlocked(id))
+                {
+                    await StartOneAsync(id, cancellationToken);
+                }
+
+                continue;
             }
+
+            var members = group.Ids.Where(id => StateOf(id) == ModuleState.Pending && !IsBlocked(id)).ToList();
+            await StartCycleAsync(members, cancellationToken);
         }
 
         var started = new List<string>();
@@ -271,7 +304,61 @@ public sealed class ModuleSupervisor : IAsyncDisposable
         }
 #pragma warning restore CA1031
 
-        SetState(id, SoftDependencyDown(id) ? ModuleState.Degraded : ModuleState.Healthy);
+        Settle(id);
+        _ready[id].TrySetResult();
+    }
+
+    /// <summary>
+    /// Starts the members of one cycle together. Each member gets <see cref="ContainmentPolicy.CycleStartTimeout"/> to return.
+    /// A member that throws or times out fails alone; the others that returned are then marked healthy or degraded once every
+    /// member has finished, so no member is reported degraded just because a partner was still starting.
+    /// </summary>
+    private async Task StartCycleAsync(List<string> members, CancellationToken cancellationToken)
+    {
+        if (members.Count == 0)
+        {
+            return;
+        }
+
+        var results = await Task.WhenAll(members.Select(id => Task.Run(() => StartCycleMemberAsync(id, cancellationToken), CancellationToken.None)));
+        var succeeded = members.Where((_, i) => results[i]).ToList();
+        foreach (var id in succeeded)
+        {
+            SetState(id, ModuleState.Healthy);
+        }
+
+        foreach (var id in succeeded)
+        {
+            Settle(id);
+        }
+    }
+
+    private async Task<bool> StartCycleMemberAsync(string id, CancellationToken cancellationToken)
+    {
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+#pragma warning disable CA1031 // A module boundary must contain any managed exception, by design.
+        try
+        {
+            await _starts[id](linked.Token).WaitAsync(_policy.CycleStartTimeout, cancellationToken);
+            _ready[id].TrySetResult();
+            return true;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (TimeoutException)
+        {
+            await linked.CancelAsync();
+            HandleFailure(id, new TimeoutException($"Module '{id}' was not ready within {_policy.CycleStartTimeout} while starting with its cycle."));
+            return false;
+        }
+        catch (Exception ex)
+        {
+            HandleFailure(id, ex);
+            return false;
+        }
+#pragma warning restore CA1031
     }
 
     /// <summary>Records the failure, applies its impact, and schedules the restart. Returns without waiting for the restart.</summary>
@@ -358,7 +445,8 @@ public sealed class ModuleSupervisor : IAsyncDisposable
                     _recoveries[id] = _recoveries.GetValueOrDefault(id) + 1;
                 }
 
-                SetState(id, SoftDependencyDown(id) ? ModuleState.Degraded : ModuleState.Healthy);
+                Settle(id);
+                _ready[id].TrySetResult();
                 ClearImpact(id);
                 Raise(ModuleEventKind.RestartSucceeded, id, attempt, null);
                 return;
@@ -414,10 +502,32 @@ public sealed class ModuleSupervisor : IAsyncDisposable
 
         foreach (var degraded in impact.Degraded)
         {
-            if (StateOf(degraded) == ModuleState.Degraded && !SoftDependencyDown(degraded))
+            Settle(degraded, onlyFrom: ModuleState.Degraded);
+        }
+    }
+
+    /// <summary>
+    /// Sets a started module to healthy or degraded from what is down right now. The check and the write are one step under the
+    /// lock, so a partner that recovers at the same moment cannot leave this module degraded for good.
+    /// </summary>
+    private void Settle(string id, ModuleState? onlyFrom = null)
+    {
+        bool changed;
+        lock (_gate)
+        {
+            if (onlyFrom is not null && _states[id] != onlyFrom)
             {
-                SetState(degraded, ModuleState.Healthy);
+                return;
             }
+
+            var desired = SoftDependencyDown(id) ? ModuleState.Degraded : ModuleState.Healthy;
+            changed = _states[id] != desired;
+            _states[id] = desired;
+        }
+
+        if (changed)
+        {
+            Raise(ModuleEventKind.StateChanged, id, 0, null);
         }
     }
 
@@ -426,7 +536,9 @@ public sealed class ModuleSupervisor : IAsyncDisposable
         var manifest = _manifests[id];
         lock (_gate)
         {
-            return manifest.Soft.Any(dependency => IsDown(_states[dependency]));
+            // A hard dependency on a member of the module's own cycle degrades it instead of blocking it.
+            return manifest.Soft.Any(dependency => IsDown(_states[dependency])) ||
+                manifest.DependsOn.Any(dependency => _groupOf[dependency] == _groupOf[id] && IsDown(_states[dependency]));
         }
     }
 
