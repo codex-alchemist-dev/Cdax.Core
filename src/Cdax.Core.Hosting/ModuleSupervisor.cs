@@ -15,10 +15,10 @@ namespace Cdax.Core.Hosting;
 /// refuses calls to them, so the host decides what to tear down. Disposing the supervisor cancels pending restarts and waits for them
 /// to stop; a module caught mid-restart stays in <see cref="ModuleState.Restarting"/>.
 /// </remarks>
-public sealed class ModuleSupervisor : IAsyncDisposable
+public sealed partial class ModuleSupervisor : IAsyncDisposable
 {
     private readonly object _gate = new();
-    private readonly IReadOnlyList<ComponentManifest> _ordered;
+    private readonly List<ComponentManifest> _ordered;
     private readonly IReadOnlyList<StartGroup> _plan;
     private readonly Dictionary<string, int> _groupOf = new(StringComparer.Ordinal);
     private readonly Dictionary<string, TaskCompletionSource> _ready = new(StringComparer.Ordinal);
@@ -520,7 +520,7 @@ public sealed class ModuleSupervisor : IAsyncDisposable
                 return;
             }
 
-            var desired = SoftDependencyDown(id) ? ModuleState.Degraded : ModuleState.Healthy;
+            var desired = SoftDependencyDownLocked(id) ? ModuleState.Degraded : ModuleState.Healthy;
             changed = _states[id] != desired;
             _states[id] = desired;
         }
@@ -528,17 +528,7 @@ public sealed class ModuleSupervisor : IAsyncDisposable
         if (changed)
         {
             Raise(ModuleEventKind.StateChanged, id, 0, null);
-        }
-    }
-
-    private bool SoftDependencyDown(string id)
-    {
-        var manifest = _manifests[id];
-        lock (_gate)
-        {
-            // A hard dependency on a member of the module's own cycle degrades it instead of blocking it.
-            return manifest.Soft.Any(dependency => IsDown(_states[dependency])) ||
-                manifest.DependsOn.Any(dependency => _groupOf[dependency] == _groupOf[id] && IsDown(_states[dependency]));
+            Reconcile();
         }
     }
 
@@ -554,6 +544,7 @@ public sealed class ModuleSupervisor : IAsyncDisposable
         if (changed)
         {
             Raise(ModuleEventKind.StateChanged, id, 0, null);
+            Reconcile();
         }
     }
 
