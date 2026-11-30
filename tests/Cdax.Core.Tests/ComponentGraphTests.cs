@@ -52,12 +52,75 @@ public sealed class ComponentGraphTests
     }
 
     [Fact]
-    public void Cycles_are_rejected_and_named()
+    public void A_two_member_hard_cycle_is_one_start_group_ordered_by_id()
     {
-        var error = Assert.Throws<ComponentGraphException>(() =>
-            ComponentGraph.Order([M("a", dependsOn: ["b"]), M("b", dependsOn: ["a"]), M("c")]));
+        var plan = ComponentGraph.Plan([M("b", dependsOn: ["a"]), M("a", dependsOn: ["b"]), M("c")]);
 
-        Assert.Contains("cycle among: a, b", error.Message);
+        Assert.Equal(2, plan.Count);
+        Assert.True(plan[0].IsCycle);
+        Assert.Equal(["a", "b"], plan[0].Ids);
+        Assert.False(plan[1].IsCycle);
+        Assert.Equal(["a", "b", "c"], ComponentGraph.Order([M("b", dependsOn: ["a"]), M("a", dependsOn: ["b"]), M("c")]).Select(m => m.Id));
+    }
+
+    [Fact]
+    public void A_three_member_hard_cycle_is_one_group_and_its_dependents_come_after_it()
+    {
+        var manifests = new[]
+        {
+            M("d", dependsOn: ["b"]),
+            M("a", dependsOn: ["c"]),
+            M("b", dependsOn: ["a"]),
+            M("c", dependsOn: ["b", "root"]),
+            M("root"),
+        };
+
+        var plan = ComponentGraph.Plan(manifests);
+
+        Assert.Equal([["root"], ["a", "b", "c"], ["d"]], plan.Select(g => g.Ids.ToArray()));
+    }
+
+    [Fact]
+    public void Plan_is_the_same_however_the_input_is_arranged()
+    {
+        var manifests = new[]
+        {
+            M("x", dependsOn: ["y"]), M("y", dependsOn: ["x"]), M("m"), M("n", dependsOn: ["x"]), M("k", dependsOn: ["n", "m"]),
+        };
+        var expected = ComponentGraph.Plan(manifests).Select(g => string.Join(",", g.Ids)).ToList();
+
+        for (var seed = 0; seed < 20; seed++)
+        {
+            var shuffled = manifests.OrderBy(_ => new Random(seed).Next()).OrderBy(m => (m.Id.GetHashCode() ^ seed) & 7).ToArray();
+            Assert.Equal(expected, ComponentGraph.Plan(shuffled).Select(g => string.Join(",", g.Ids)).ToList());
+        }
+    }
+
+    [Fact]
+    public void A_long_dependency_chain_does_not_overflow_the_stack()
+    {
+        var manifests = Enumerable.Range(0, 20_000)
+            .Select(i => M("n" + i.ToString("D6", System.Globalization.CultureInfo.InvariantCulture), dependsOn: i == 0 ? [] : ["n" + (i - 1).ToString("D6", System.Globalization.CultureInfo.InvariantCulture)]))
+            .ToList();
+
+        Assert.Equal(20_000, ComponentGraph.Order(manifests).Count);
+    }
+
+    [Fact]
+    public void Impact_inside_a_cycle_degrades_the_partners_and_still_blocks_outside_dependents()
+    {
+        var manifests = new[]
+        {
+            M("a", dependsOn: ["b"]),
+            M("b", dependsOn: ["a"]),
+            M("c", dependsOn: ["a"]),
+            M("d", dependsOn: ["c"]),
+        };
+
+        var impact = ComponentGraph.Impact(manifests, "a");
+
+        Assert.Equal(["c", "d"], impact.Blocked);
+        Assert.Equal(["b"], impact.Degraded);
     }
 
     [Fact]

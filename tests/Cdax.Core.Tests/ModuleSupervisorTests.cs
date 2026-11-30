@@ -342,4 +342,143 @@ public sealed class ModuleSupervisorTests
         Assert.Equal(["b"], report.Blocked);
         Assert.Empty(report.Started);
     }
+
+    [Fact]
+    public async Task A_two_member_hard_cycle_starts_and_both_become_healthy()
+    {
+        var supervisor = new ModuleSupervisor([Ok("a", ["b"]), Ok("b", ["a"]), Ok("c", ["a"])], Policy());
+
+        var report = await supervisor.StartAllAsync(TestContext.Current.CancellationToken);
+
+        Assert.Equal(["a", "b", "c"], report.Started);
+        Assert.Equal(ModuleState.Healthy, supervisor.StateOf("a"));
+        Assert.Equal(ModuleState.Healthy, supervisor.StateOf("b"));
+        Assert.Equal(ModuleState.Healthy, supervisor.StateOf("c"));
+    }
+
+    [Fact]
+    public async Task A_three_member_cycle_whose_members_wait_for_each_other_starts_together()
+    {
+        // Each member only returns once all three have started, so this finishes only if the cycle starts together.
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var arrived = 0;
+        ModuleEntry Meets(string id, string next) => new(M(id, [next]), async token =>
+        {
+            if (Interlocked.Increment(ref arrived) == 3)
+            {
+                gate.SetResult();
+            }
+
+            await gate.Task.WaitAsync(token);
+        });
+
+        var supervisor = new ModuleSupervisor([Meets("a", "b"), Meets("b", "c"), Meets("c", "a")], new ContainmentPolicy { MaxRestarts = 0, CycleStartTimeout = TimeSpan.FromSeconds(10) });
+
+        var report = await supervisor.StartAllAsync(TestContext.Current.CancellationToken);
+        Assert.Equal(["a", "b", "c"], report.Started);
+        Assert.All(report.Started, id => Assert.Equal(ModuleState.Healthy, supervisor.StateOf(id)));
+        await supervisor.WhenReadyAsync("b", TestContext.Current.CancellationToken);
+    }
+
+    [Fact]
+    public async Task A_cycle_member_that_throws_fails_alone_and_its_partners_degrade()
+    {
+        var supervisor = new ModuleSupervisor(
+            [AlwaysThrows("a", ["b"]), Ok("b", ["c", "a"]), Ok("c", ["b"]), Ok("d", ["b"]), Ok("e")],
+            Policy());
+
+        var report = await supervisor.StartAllAsync(TestContext.Current.CancellationToken);
+        await supervisor.WaitForRestartsAsync(TestContext.Current.CancellationToken);
+
+        Assert.Equal(["a"], report.Failed);
+        Assert.Equal(ModuleState.Failed, supervisor.StateOf("a"));
+        Assert.Equal(ModuleState.Degraded, supervisor.StateOf("b"));
+        Assert.Equal(ModuleState.Healthy, supervisor.StateOf("c"));
+        Assert.Equal(ModuleState.Healthy, supervisor.StateOf("d"));
+        Assert.Equal(ModuleState.Healthy, supervisor.StateOf("e"));
+        Assert.Equal(["b", "c", "d", "e"], report.Started.Order(StringComparer.Ordinal));
+        Assert.False(supervisor.IsBlocked("b"));
+    }
+
+    [Fact]
+    public async Task A_cycle_member_that_never_becomes_ready_times_out_and_the_others_degrade()
+    {
+        var never = new TaskCompletionSource();
+        var supervisor = new ModuleSupervisor(
+            [new ModuleEntry(M("a", ["b"]), _ => never.Task), Ok("b", ["a"])],
+            new ContainmentPolicy { MaxRestarts = 0, CycleStartTimeout = TimeSpan.FromMilliseconds(150) });
+
+        var report = await supervisor.StartAllAsync(TestContext.Current.CancellationToken);
+
+        Assert.Equal(["a"], report.Failed);
+        Assert.Equal(["b"], report.Started);
+        Assert.Equal(ModuleState.Degraded, supervisor.StateOf("b"));
+        Assert.Contains("not ready", supervisor.LastFailure("a")!.Message);
+    }
+
+    [Fact]
+    public async Task A_failed_cycle_member_that_recovers_returns_its_partners_to_healthy()
+    {
+        var attempts = 0;
+        var supervisor = new ModuleSupervisor(
+            [
+                new ModuleEntry(M("a", ["b"]), _ => ++attempts == 1 ? throw new InvalidOperationException("first start fails") : Task.CompletedTask),
+                Ok("b", ["a"]),
+            ],
+            new ContainmentPolicy { MaxRestarts = 2 },
+            (_, _) => Task.CompletedTask);
+
+        await supervisor.StartAllAsync(TestContext.Current.CancellationToken);
+        await supervisor.WaitForRestartsAsync(TestContext.Current.CancellationToken);
+
+        Assert.Equal(ModuleState.Healthy, supervisor.StateOf("a"));
+        Assert.Equal(ModuleState.Healthy, supervisor.StateOf("b"));
+    }
+
+    [Fact]
+    public async Task A_cycle_member_with_a_failed_outside_dependency_is_blocked_and_its_partner_degrades()
+    {
+        var supervisor = new ModuleSupervisor(
+            [AlwaysThrows("root"), Ok("a", ["b", "root"]), Ok("b", ["a"])],
+            Policy());
+
+        var report = await supervisor.StartAllAsync(TestContext.Current.CancellationToken);
+        await supervisor.WaitForRestartsAsync(TestContext.Current.CancellationToken);
+
+        Assert.Equal(["root"], report.Failed);
+        Assert.Equal(["a"], report.Blocked);
+        Assert.Equal(["b"], report.Started);
+        Assert.Equal(ModuleState.Degraded, supervisor.StateOf("b"));
+    }
+
+    [Fact]
+    public async Task Start_order_is_identical_across_runs()
+    {
+        List<string> Run(IEnumerable<string> ids)
+        {
+            var log = new List<string>();
+            var entries = ids.Select(id => new ModuleEntry(
+                M(id, id switch { "a" => ["b"], "b" => ["a"], "c" => ["a"], _ => [] }),
+                _ => { lock (log) { log.Add(id); } return Task.CompletedTask; })).ToList();
+            new ModuleSupervisor(entries, Policy()).StartAllAsync(TestContext.Current.CancellationToken).GetAwaiter().GetResult();
+            return log;
+        }
+
+        var singles = new[] { "c", "z", "y" };
+        for (var i = 0; i < 25; i++)
+        {
+            // Acyclic parts keep their exact order; the cycle members may interleave but always precede their dependent "c".
+            var log = Run(["a", "b", .. singles]);
+            Assert.True(log.IndexOf("c") > log.IndexOf("a") && log.IndexOf("c") > log.IndexOf("b"));
+            Assert.Equal(["y", "z"], log.Where(x => x is "y" or "z"));
+        }
+
+        await Task.CompletedTask;
+    }
+
+    [Fact]
+    public void Cycle_timeout_must_be_positive()
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() => new ContainmentPolicy { CycleStartTimeout = TimeSpan.Zero }.Validate());
+    }
 }

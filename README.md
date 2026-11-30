@@ -67,7 +67,7 @@ var impact = ComponentGraph.Impact(manifests, "storage");
 // impact.Degraded -> []            (soft dependents keep running with less)
 ```
 
-Unknown ids, self-dependencies, duplicates and cycles throw `ComponentGraphException` with the ids named.
+Unknown ids, self-dependencies and duplicates throw `ComponentGraphException` with the ids named. Hard dependencies may be mutual: `ComponentGraph.Plan` returns start groups, and the members of a cycle start together (see `ModuleSupervisor`). Inside a cycle a failed member degrades its partners instead of blocking them.
 
 ### Hybrid logical clocks
 

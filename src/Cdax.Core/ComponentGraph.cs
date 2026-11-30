@@ -4,8 +4,9 @@ namespace Cdax.Core;
 public static class ComponentGraph
 {
     /// <summary>
-    /// Checks ids, self and unknown dependencies, and cycles. Returns the manifests in dependency order, ties broken by id,
-    /// so the order is the same on every start.
+    /// Checks ids and self and unknown dependencies. Returns the manifests in dependency order, ties broken by id, so the order
+    /// is the same on every start. Hard edges may form cycles: the members of a cycle are listed together, ordered by id. Use
+    /// <see cref="Plan"/> to see which components start together.
     /// </summary>
     /// <exception cref="ComponentGraphException">The graph cannot start. The message names the components involved.</exception>
     public static IReadOnlyList<ComponentManifest> Order(IEnumerable<ComponentManifest> manifests)
@@ -66,35 +67,140 @@ public static class ComponentGraph
             }
         }
 
-        // Only hard edges set start order. Soft edges are feature
-        // links resolved from metadata, so they may form cycles and never reorder components.
-        bool Ready(string id, HashSet<string> placedIds) => byId[id].DependsOn.All(placedIds.Contains);
+        return Flatten(Components(byId));
+    }
 
-        // Kahn's algorithm over ids sorted ordinally, so ties resolve the same way on every start.
-        var remaining = byId.Keys.Order(StringComparer.Ordinal).ToList();
-        var placed = new HashSet<string>(StringComparer.Ordinal);
-        var ordered = new List<ComponentManifest>(byId.Count);
+    /// <summary>
+    /// Groups the components into start groups: the strongly connected components of the hard graph, ordered so every group
+    /// comes after the groups it depends on. A group of one is an ordinary component. A group of several is a cycle of mutual
+    /// hard dependencies, which start together. Members are ordered by id, and groups with no order between them are ordered by
+    /// their smallest member id, so the plan is the same on every start.
+    /// </summary>
+    /// <exception cref="ComponentGraphException">The graph is invalid (duplicate, self or unknown dependency, or an optional default-on target).</exception>
+    public static IReadOnlyList<StartGroup> Plan(IEnumerable<ComponentManifest> manifests)
+    {
+        var ordered = Order(manifests);
+        return Components(ordered.ToDictionary(m => m.Id, StringComparer.Ordinal));
+    }
 
-        while (remaining.Count > 0)
+    private static List<ComponentManifest> Flatten(IReadOnlyList<StartGroup> groups)
+    {
+        var ordered = new List<ComponentManifest>();
+        foreach (var group in groups)
         {
-            var ready = remaining.FirstOrDefault(id => Ready(id, placed));
-            if (ready is null)
-            {
-                throw new ComponentGraphException(
-                    "Component dependency cycle among: " + string.Join(", ", remaining.Order(StringComparer.Ordinal)) + ".");
-            }
-
-            remaining.Remove(ready);
-            placed.Add(ready);
-            ordered.Add(byId[ready]);
+            ordered.AddRange(group.Manifests);
         }
 
         return ordered;
     }
 
     /// <summary>
-    /// Works out what a failed component blocks and degrades. Only hard edges block, and they block transitively. A soft edge never
-    /// blocks: a component that only softly depends on the failed one, or on anything it blocked, is degraded.
+    /// Tarjan's algorithm, run without recursion so a long dependency chain cannot overflow the stack, then a Kahn pass over the
+    /// condensed graph. Only hard edges count. Soft edges are feature links resolved from metadata and never reorder anything.
+    /// </summary>
+    private static List<StartGroup> Components(Dictionary<string, ComponentManifest> byId)
+    {
+        var ids = byId.Keys.Order(StringComparer.Ordinal).ToList();
+        var index = new Dictionary<string, int>(StringComparer.Ordinal);
+        var low = new Dictionary<string, int>(StringComparer.Ordinal);
+        var onStack = new HashSet<string>(StringComparer.Ordinal);
+        var stack = new Stack<string>();
+        var componentOf = new Dictionary<string, int>(StringComparer.Ordinal);
+        var members = new List<List<string>>();
+        var counter = 0;
+
+        foreach (var root in ids)
+        {
+            if (index.ContainsKey(root))
+            {
+                continue;
+            }
+
+            var work = new Stack<(string Id, int Next)>();
+            work.Push((root, 0));
+            index[root] = low[root] = counter++;
+            stack.Push(root);
+            onStack.Add(root);
+
+            while (work.Count > 0)
+            {
+                var (id, next) = work.Pop();
+                var dependsOn = byId[id].DependsOn;
+                if (next < dependsOn.Count)
+                {
+                    work.Push((id, next + 1));
+                    var target = dependsOn[next];
+                    if (!index.TryGetValue(target, out var targetIndex))
+                    {
+                        index[target] = low[target] = counter++;
+                        stack.Push(target);
+                        onStack.Add(target);
+                        work.Push((target, 0));
+                    }
+                    else if (onStack.Contains(target))
+                    {
+                        low[id] = Math.Min(low[id], targetIndex);
+                    }
+
+                    continue;
+                }
+
+                if (low[id] == index[id])
+                {
+                    var component = new List<string>();
+                    string member;
+                    do
+                    {
+                        member = stack.Pop();
+                        onStack.Remove(member);
+                        componentOf[member] = members.Count;
+                        component.Add(member);
+                    }
+                    while (member != id);
+
+                    component.Sort(StringComparer.Ordinal);
+                    members.Add(component);
+                }
+
+                if (work.Count > 0)
+                {
+                    var parent = work.Peek().Id;
+                    low[parent] = Math.Min(low[parent], low[id]);
+                }
+            }
+        }
+
+        // Kahn over the condensed graph. A group waits for every other group it hard-depends on; ties go to the smallest member id.
+        var waitingOn = members.Select(_ => new HashSet<int>()).ToList();
+        foreach (var (id, manifest) in byId)
+        {
+            foreach (var dependency in manifest.DependsOn)
+            {
+                if (componentOf[dependency] != componentOf[id])
+                {
+                    waitingOn[componentOf[id]].Add(componentOf[dependency]);
+                }
+            }
+        }
+
+        var remaining = Enumerable.Range(0, members.Count).OrderBy(i => members[i][0], StringComparer.Ordinal).ToList();
+        var placed = new HashSet<int>();
+        var groups = new List<StartGroup>(members.Count);
+        while (remaining.Count > 0)
+        {
+            var next = remaining.First(i => waitingOn[i].All(placed.Contains));
+            remaining.Remove(next);
+            placed.Add(next);
+            groups.Add(new StartGroup(members[next].Select(id => byId[id]).ToList()));
+        }
+
+        return groups;
+    }
+
+    /// <summary>
+    /// Works out what a failed component blocks and degrades. A hard edge from outside a cycle blocks, and blocking is transitive.
+    /// A hard edge between two members of the same cycle degrades instead: the module can still run without its partner. A soft
+    /// edge never blocks: a component that only softly depends on the failed one, or on anything it blocked, is degraded.
     /// </summary>
     /// <exception cref="ComponentGraphException">The graph is invalid or <paramref name="failedId"/> is not in it.</exception>
     public static ComponentImpact Impact(IEnumerable<ComponentManifest> manifests, string failedId)
@@ -102,27 +208,60 @@ public static class ComponentGraph
         ArgumentNullException.ThrowIfNull(manifests);
         ArgumentException.ThrowIfNullOrEmpty(failedId);
 
-        var all = Order(manifests);
+        var groups = Plan(manifests);
+        var all = Flatten(groups);
         if (all.All(m => m.Id != failedId))
         {
             throw new ComponentGraphException($"Unknown component '{failedId}'.");
         }
 
-        var blocked = new HashSet<string>(StringComparer.Ordinal);
-        var down = new HashSet<string>(StringComparer.Ordinal) { failedId };
+        var groupOf = new Dictionary<string, int>(StringComparer.Ordinal);
+        for (var i = 0; i < groups.Count; i++)
+        {
+            foreach (var member in groups[i].Manifests)
+            {
+                groupOf[member.Id] = i;
+            }
+        }
 
-        // Order is dependency order, so one pass sees every hard target before its dependents.
+        var dependents = new Dictionary<string, List<string>>(StringComparer.Ordinal);
         foreach (var manifest in all)
         {
-            if (manifest.DependsOn.Any(down.Contains))
+            foreach (var dependency in manifest.DependsOn)
             {
-                blocked.Add(manifest.Id);
-                down.Add(manifest.Id);
+                if (!dependents.TryGetValue(dependency, out var list))
+                {
+                    dependents[dependency] = list = [];
+                }
+
+                list.Add(manifest.Id);
+            }
+        }
+
+        var blocked = new HashSet<string>(StringComparer.Ordinal);
+        var down = new HashSet<string>(StringComparer.Ordinal) { failedId };
+        var mutual = new HashSet<string>(StringComparer.Ordinal);
+        var queue = new Queue<string>();
+        queue.Enqueue(failedId);
+        while (queue.Count > 0)
+        {
+            var current = queue.Dequeue();
+            foreach (var dependent in dependents.GetValueOrDefault(current) ?? [])
+            {
+                if (groupOf[dependent] == groupOf[current])
+                {
+                    mutual.Add(dependent);
+                }
+                else if (down.Add(dependent))
+                {
+                    blocked.Add(dependent);
+                    queue.Enqueue(dependent);
+                }
             }
         }
 
         var degraded = all
-            .Where(m => !down.Contains(m.Id) && m.Soft.Any(down.Contains))
+            .Where(m => !down.Contains(m.Id) && (mutual.Contains(m.Id) || m.Soft.Any(down.Contains)))
             .Select(m => m.Id)
             .Order(StringComparer.Ordinal)
             .ToList();

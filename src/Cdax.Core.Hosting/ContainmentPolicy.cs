@@ -21,6 +21,12 @@ public sealed record ContainmentPolicy
     /// </summary>
     public int MaxRecoveries { get; init; } = 5;
 
+    /// <summary>
+    /// How long each member of a cycle of mutual hard dependencies has to become ready when the cycle starts together. A member
+    /// that has not returned by then is failed and restarted under the normal policy; its partners keep running, degraded.
+    /// </summary>
+    public TimeSpan CycleStartTimeout { get; init; } = TimeSpan.FromSeconds(30);
+
     /// <summary>Checks the values. Called by the supervisor before it runs anything.</summary>
     /// <exception cref="ArgumentOutOfRangeException">A value is out of range.</exception>
     public void Validate()
@@ -29,6 +35,7 @@ public sealed record ContainmentPolicy
         ArgumentOutOfRangeException.ThrowIfNegative(MaxRecoveries);
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(BaseDelay, TimeSpan.Zero);
         ArgumentOutOfRangeException.ThrowIfLessThan(MaxDelay, BaseDelay);
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(CycleStartTimeout, TimeSpan.Zero);
     }
 
     /// <summary>The delay to wait before restart attempt <paramref name="attempt"/> (1-based).</summary>
