@@ -22,10 +22,9 @@
     <TestingPlatformDotnetTestSupport>true</TestingPlatformDotnetTestSupport>
   </PropertyGroup>
   <PropertyGroup>
-    <!-- Day-zero rule (CLAUDE.md): every library builds for the LTS (net10.0) and the current stable (net11.0).
-         net12.0 is the advisory preview leg, added only when IncludeNet12 is set (CI preview row, needs the .NET 12 SDK). -->
-    <CdaxTargetFrameworks>net10.0;net11.0</CdaxTargetFrameworks>
-    <CdaxTargetFrameworks Condition="'$(IncludeNet12)' == 'true'">net10.0;net11.0;net12.0</CdaxTargetFrameworks>
+    <!-- Libraries build for the current stable (net11.0). net12.0 is the advisory preview leg, added only when IncludeNet12 is set (CI preview row, needs the .NET 12 SDK). -->
+    <CdaxTargetFrameworks>net11.0</CdaxTargetFrameworks>
+    <CdaxTargetFrameworks Condition="'$(IncludeNet12)' == 'true'">net11.0;net12.0</CdaxTargetFrameworks>
   </PropertyGroup>
   <PropertyGroup Condition="!$(MSBuildProjectDirectory.Contains('/tests/')) And !$(MSBuildProjectDirectory.Contains('/samples/'))">
     <!-- Every public member of a library carries XML docs; missing ones are build errors (CS1591 under TreatWarningsAsErrors). -->
