@@ -18,7 +18,7 @@ dotnet add package Cdax.Core
 dotnet add package Cdax.Core.Hosting   # only when you use Microsoft.Extensions hosting
 ```
 
-Requires the .NET 11 SDK (or .NET 10 and 12 for the other matrix lines; see CI).
+Requires the .NET 11 SDK (current stable). The .NET 12 preview is an advisory leg; see CI.
 
 ## Usage
 
@@ -119,7 +119,7 @@ dotnet run -c Release --project samples/Cdax.Core.Sample
 dotnet format Cdax.Core.slnx --verify-no-changes
 ```
 
-Libraries multi-target `net10.0` (LTS) and `net11.0` (stable). To build one line, pass `-p:TargetFrameworks=net10.0` with that SDK installed. Add `-p:IncludeNet12=true` with the .NET 12 preview SDK for the advisory net12.0 leg. CI runs all three lines.
+Libraries target `net11.0` (current stable). To build that line, pass `-p:TargetFrameworks=net11.0` with the .NET 11 SDK installed. Add `-p:IncludeNet12=true` with the .NET 12 preview SDK for the advisory `net12.0` leg. CI runs both lines.
 
 ## Projects
 
