@@ -26,6 +26,12 @@ namespace Cdax.Core;
 /// optional: shipped, but not registered until switched on. An explicit setting wins either way. <see cref="ComponentGraph.Order"/>
 /// rejects false on a kernel component and on one that a default-on component hard-depends on.
 /// </param>
+/// <param name="Description">Optional one-line, human-readable summary of what the component is for. No behaviour.</param>
+/// <param name="Tags">Optional free-form labels for finding and grouping components (for example <c>optional</c>, <c>windows-only</c>). No behaviour. Null means none.</param>
+/// <param name="SingleOwnerSeams">
+/// Optional names of extension points (usually interface names) for which this component is the one owning implementation.
+/// A host's architecture tests can enforce that no second component claims the same seam. The kernel does not act on it. Null means none.
+/// </param>
 public sealed record ComponentManifest(
     string Id,
     string Version,
@@ -35,8 +41,17 @@ public sealed record ComponentManifest(
     IReadOnlyList<string>? SoftDependsOn = null,
     bool EnabledByDefault = true,
     string? Family = null,
-    IReadOnlyList<string>? DataAuthority = null)
+    IReadOnlyList<string>? DataAuthority = null,
+    string? Description = null,
+    IReadOnlyList<string>? Tags = null,
+    IReadOnlyList<string>? SingleOwnerSeams = null)
 {
+    /// <summary>The tags, never null.</summary>
+    public IReadOnlyList<string> TagList => Tags ?? [];
+
+    /// <summary>The single-owner seams this component owns, never null.</summary>
+    public IReadOnlyList<string> OwnedSeams => SingleOwnerSeams ?? [];
+
     /// <summary>The soft dependencies, never null.</summary>
     public IReadOnlyList<string> Soft => SoftDependsOn ?? [];
 
