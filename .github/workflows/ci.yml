@@ -19,12 +19,12 @@ jobs:
           - { sdk: '11.0.x', quality: 'ga', tfm: 'net11.0', advisory: false, extra: '' }
           - { sdk: '12.0.x', quality: 'preview', tfm: 'net12.0', advisory: true, extra: '-p:IncludeNet12=true' }
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       # global.json carries only the test runner setting. The SDK line comes from the matrix.
       - id: setup
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         # On the advisory preview row, a missing preview SDK skips the remaining steps instead of failing the job.
         continue-on-error: ${{ matrix.advisory }}
         with:
