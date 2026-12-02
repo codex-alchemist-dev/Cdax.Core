@@ -266,4 +266,25 @@ public sealed class ModuleSupervisorTests
             [TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(4), TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(5)],
             Enumerable.Range(1, 5).Select(policy.DelayBefore).ToList());
     }
+
+    [Fact]
+    public async Task Soft_dependant_that_starts_before_its_soft_dependency_is_healthy_once_the_dependency_starts()
+    {
+        // "s" hard-depends on "x", so "x" must start first, and "x" softly depends on "s". The soft edge cannot order the plan without a
+        // cycle, so "x" starts while "s" is still pending and is settled to degraded; once "s" is healthy, "x" has to settle again.
+        var order = new List<string>();
+        var supervisor = new ModuleSupervisor(
+            [
+                new ModuleEntry(M("x", soft: ["s"]), _ => { order.Add("x"); return Task.CompletedTask; }),
+                new ModuleEntry(M("s", dependsOn: ["x"]), _ => { order.Add("s"); return Task.CompletedTask; }),
+            ],
+            Policy());
+
+        await supervisor.StartAllAsync(TestContext.Current.CancellationToken);
+
+        Assert.Equal(["x", "s"], order);
+        Assert.Equal(ModuleState.Healthy, supervisor.StateOf("s"));
+        Assert.Equal(ModuleState.Healthy, supervisor.StateOf("x"));
+    }
+
 }
