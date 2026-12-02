@@ -251,6 +251,7 @@ public sealed class ModuleSupervisor : IAsyncDisposable
 #pragma warning restore CA1031
 
         SetState(id, SoftDependencyDown(id) ? ModuleState.Degraded : ModuleState.Healthy);
+        ReleaseSoftDependants(id);
     }
 
     /// <summary>Records the failure, applies its impact, and schedules the restart. Returns without waiting for the restart.</summary>
@@ -322,6 +323,7 @@ public sealed class ModuleSupervisor : IAsyncDisposable
             if (await TryStartAsync(id, attempt, cancellationToken))
             {
                 SetState(id, SoftDependencyDown(id) ? ModuleState.Degraded : ModuleState.Healthy);
+                ReleaseSoftDependants(id);
                 ClearImpact(id);
                 Raise(ModuleEventKind.RestartSucceeded, id, attempt, null);
                 return;
@@ -380,6 +382,32 @@ public sealed class ModuleSupervisor : IAsyncDisposable
             if (StateOf(degraded) == ModuleState.Degraded && !SoftDependencyDown(degraded))
             {
                 SetState(degraded, ModuleState.Healthy);
+            }
+        }
+    }
+
+    /// <summary>
+    /// A soft dependant can settle to degraded while its soft dependency is still pending, because the start plan orders by hard
+    /// dependencies only. Once that dependency is healthy, each degraded dependant with nothing down is released, and its own
+    /// dependants are checked in turn. Each release moves a module out of degraded, so a soft cycle cannot recurse forever.
+    /// </summary>
+    private void ReleaseSoftDependants(string id)
+    {
+        List<string> dependants;
+        lock (_gate)
+        {
+            dependants = _manifests.Values
+                .Where(m => m.Soft.Contains(id, StringComparer.Ordinal) && _states[m.Id] == ModuleState.Degraded)
+                .Select(m => m.Id)
+                .ToList();
+        }
+
+        foreach (var dependant in dependants)
+        {
+            if (StateOf(dependant) == ModuleState.Degraded && !SoftDependencyDown(dependant))
+            {
+                SetState(dependant, ModuleState.Healthy);
+                ReleaseSoftDependants(dependant);
             }
         }
     }
