@@ -525,9 +525,28 @@ public sealed class ModuleSupervisor : IAsyncDisposable
             _states[id] = desired;
         }
 
-        if (changed)
+        if (!changed)
         {
-            Raise(ModuleEventKind.StateChanged, id, 0, null);
+            return;
+        }
+
+        Raise(ModuleEventKind.StateChanged, id, 0, null);
+
+        // A soft dependant may have settled while this module was still pending (the start plan orders by hard dependencies only),
+        // so it is settled again now that this module has its state. Only degraded dependants are re-checked, and only on a change,
+        // so a soft cycle cannot recurse forever.
+        List<string> dependants;
+        lock (_gate)
+        {
+            dependants = _manifests.Values
+                .Where(m => m.Soft.Contains(id, StringComparer.Ordinal) && _states[m.Id] == ModuleState.Degraded)
+                .Select(m => m.Id)
+                .ToList();
+        }
+
+        foreach (var dependant in dependants)
+        {
+            Settle(dependant, onlyFrom: ModuleState.Degraded);
         }
     }
 
