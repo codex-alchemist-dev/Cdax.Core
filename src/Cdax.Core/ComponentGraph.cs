@@ -96,7 +96,7 @@ public static class ComponentGraph
 
     /// <summary>
     /// Tarjan's algorithm, run without recursion so a long dependency chain cannot overflow the stack, then a Kahn pass over the
-    /// condensed graph. Only hard edges count. Soft edges are feature links resolved from metadata and never reorder anything.
+    /// condensed graph. Hard edges decide what may start first; soft edges only break ties among groups that may start (see the Kahn pass).
     /// </summary>
     private static List<StartGroup> Components(Dictionary<string, ComponentManifest> byId)
     {
@@ -170,8 +170,11 @@ public static class ComponentGraph
             }
         }
 
-        // Kahn over the condensed graph. A group waits for every other group it hard-depends on; ties go to the smallest member id.
+        // Kahn over the condensed graph. A group waits for every other group it hard-depends on. Soft edges are a preference only:
+        // among the groups whose hard waits are met, one whose soft targets are already placed goes first, and otherwise the
+        // smallest member id goes. A soft cycle therefore never blocks, and an absent soft target is ignored here.
         var waitingOn = members.Select(_ => new HashSet<int>()).ToList();
+        var preferAfter = members.Select(_ => new HashSet<int>()).ToList();
         foreach (var (id, manifest) in byId)
         {
             foreach (var dependency in manifest.DependsOn)
@@ -181,6 +184,14 @@ public static class ComponentGraph
                     waitingOn[componentOf[id]].Add(componentOf[dependency]);
                 }
             }
+
+            foreach (var soft in manifest.Soft)
+            {
+                if (byId.ContainsKey(soft) && componentOf[soft] != componentOf[id])
+                {
+                    preferAfter[componentOf[id]].Add(componentOf[soft]);
+                }
+            }
         }
 
         var remaining = Enumerable.Range(0, members.Count).OrderBy(i => members[i][0], StringComparer.Ordinal).ToList();
@@ -188,7 +199,8 @@ public static class ComponentGraph
         var groups = new List<StartGroup>(members.Count);
         while (remaining.Count > 0)
         {
-            var next = remaining.First(i => waitingOn[i].All(placed.Contains));
+            var ready = remaining.Where(i => waitingOn[i].All(placed.Contains)).ToList();
+            var next = ready.FirstOrDefault(i => preferAfter[i].All(placed.Contains), ready[0]);
             remaining.Remove(next);
             placed.Add(next);
             groups.Add(new StartGroup(members[next].Select(id => byId[id]).ToList()));
