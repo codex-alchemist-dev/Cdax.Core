@@ -16,13 +16,13 @@ public sealed class SoftDependencyTests
     private static Task NoWait(TimeSpan duration, CancellationToken cancellationToken) => Task.CompletedTask;
 
     [Fact]
-    public async Task Dependent_starts_after_its_soft_target_when_the_order_allows_it()
+    public async Task Soft_edge_does_not_set_start_order()
     {
         var supervisor = new ModuleSupervisor([Ok("a", soft: ["b"]), Ok("b")], Policy(), NoWait);
 
         var report = await supervisor.StartAllAsync(TestContext.Current.CancellationToken);
 
-        Assert.Equal(["b", "a"], report.Started);
+        Assert.Equal(["a", "b"], report.Started);
         Assert.Equal(ModuleState.Healthy, supervisor.StateOf("a"));
     }
 

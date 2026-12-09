@@ -132,12 +132,20 @@ public sealed class ComponentGraphTests
     }
 
     [Fact]
-    public void Soft_edges_prefer_the_target_first_but_never_override_hard_order()
+    public void Soft_edges_never_set_start_order()
     {
-        // a softly wants b first. b hard-waits for c, so c must come before b, and a follows b.
+        // a softly wants b, but a soft edge is not an order: hard edges decide (b waits for c), then id order breaks ties.
         var ordered = ComponentGraph.Order([M("a", soft: ["b"]), M("b", dependsOn: ["c"]), M("c")]);
 
-        Assert.Equal(["c", "b", "a"], ordered.Select(m => m.Id));
+        Assert.Equal(["a", "c", "b"], ordered.Select(m => m.Id));
+    }
+
+    [Fact]
+    public void A_soft_edge_does_not_move_a_component_after_its_target()
+    {
+        var ordered = ComponentGraph.Order([M("aaa", soft: ["zzz"]), M("zzz")]);
+
+        Assert.Equal(["aaa", "zzz"], ordered.Select(m => m.Id));
     }
 
     [Fact]
