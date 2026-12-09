@@ -202,9 +202,33 @@ public sealed class ComponentGraphTests
     [InlineData("1a")]
     [InlineData("")]
     [InlineData("kanban\n")]
+    [InlineData("a.")]
+    [InlineData(".a")]
+    [InlineData("a..b")]
+    [InlineData("a.1b")]
+    [InlineData("a.-b")]
+    [InlineData("a.b\n")]
     public void Ids_that_are_not_lowercase_kebab_case_are_rejected(string id)
     {
         Assert.Throws<ComponentGraphException>(() => ComponentGraph.Order([M(id)]));
+    }
+
+    [Theory]
+    [InlineData("git.libgit2.history")]
+    [InlineData("search.pgfts")]
+    [InlineData("constellation.graph-retrieval.cpu")]
+    public void Dotted_ids_of_kebab_segments_are_accepted(string id)
+    {
+        Assert.Single(ComponentGraph.Order([M(id)]));
+    }
+
+    [Fact]
+    public void Dotted_and_dashed_ids_never_share_a_migration_namespace()
+    {
+        static string Ns(string id) => new ComponentManifest(id, "1.0.0", ComponentKind.Feature, [], []).MigrationNamespace;
+        Assert.Equal("git__libgit2__history", Ns("git.libgit2.history"));
+        Assert.NotEqual(Ns("a.b"), Ns("a-b"));
+        Assert.NotEqual(Ns("a.b-c"), Ns("a-b.c"));
     }
 
     [Fact]

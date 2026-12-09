@@ -88,13 +88,13 @@ public static partial class ComponentGraph
         return Components(ordered.ToDictionary(m => m.Id, StringComparer.Ordinal));
     }
 
-    // Ids are lowercase kebab-case (ComponentManifest.MigrationNamespace relies on it) and the lists are never null:
+    // Ids are lowercase kebab-case segments joined by dots (ComponentManifest.MigrationNamespace relies on it) and the lists are never null:
     // a bad manifest is a graph error that names the component, not a NullReferenceException or a path-shaped id.
     private static void CheckShape(ComponentManifest manifest)
     {
         if (manifest.Id is null || manifest.Id.Length > _maxIdLength || !IdPattern().IsMatch(manifest.Id))
         {
-            throw new ComponentGraphException($"Component id '{manifest.Id}' is not lowercase kebab-case of up to {_maxIdLength} characters.");
+            throw new ComponentGraphException($"Component id '{manifest.Id}' is not lowercase kebab-case segments joined by dots, of up to {_maxIdLength} characters.");
         }
 
         if (manifest.DependsOn is null || manifest.DependsOn.Any(d => d is null) || manifest.Provides is null
@@ -105,7 +105,7 @@ public static partial class ComponentGraph
     }
 
     // \z, not $: in .NET '$' also matches before a trailing newline.
-    [GeneratedRegex("^[a-z][a-z0-9]*(-[a-z0-9]+)*\\z", RegexOptions.CultureInvariant)]
+    [GeneratedRegex("^[a-z][a-z0-9]*(-[a-z0-9]+)*(\\.[a-z][a-z0-9]*(-[a-z0-9]+)*)*\\z", RegexOptions.CultureInvariant)]
     private static partial Regex IdPattern();
 
     private static List<ComponentManifest> Flatten(IReadOnlyList<StartGroup> groups)
