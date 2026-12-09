@@ -190,4 +190,37 @@ public sealed class ComponentGraphTests
     {
         Assert.Throws<ComponentGraphException>(() => ComponentGraph.Impact([M("a")], "missing"));
     }
+
+    [Theory]
+    [InlineData("Upper")]
+    [InlineData("a_b")]
+    [InlineData("a b")]
+    [InlineData("a/b")]
+    [InlineData("-a")]
+    [InlineData("a-")]
+    [InlineData("a--b")]
+    [InlineData("1a")]
+    [InlineData("")]
+    [InlineData("kanban\n")]
+    public void Ids_that_are_not_lowercase_kebab_case_are_rejected(string id)
+    {
+        Assert.Throws<ComponentGraphException>(() => ComponentGraph.Order([M(id)]));
+    }
+
+    [Fact]
+    public void A_null_id_or_over_long_id_is_a_graph_error()
+    {
+        Assert.Throws<ComponentGraphException>(() => ComponentGraph.Order([M(null!)]));
+        Assert.Throws<ComponentGraphException>(() => ComponentGraph.Order([M(new string('a', 65))]));
+        Assert.Single(ComponentGraph.Order([M(new string('a', 64))]));
+    }
+
+    [Fact]
+    public void Null_dependency_lists_and_entries_are_graph_errors()
+    {
+        Assert.Throws<ComponentGraphException>(() => ComponentGraph.Order(
+            [new ComponentManifest("a", "1.0.0", ComponentKind.Feature, null!, [])]));
+        Assert.Throws<ComponentGraphException>(() => ComponentGraph.Order([M("a", dependsOn: [null!])]));
+        Assert.Throws<ComponentGraphException>(() => ComponentGraph.Order([M("a", soft: [null!])]));
+    }
 }

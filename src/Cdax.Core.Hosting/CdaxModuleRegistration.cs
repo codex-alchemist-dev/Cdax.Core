@@ -7,12 +7,16 @@ namespace Cdax.Core.Hosting;
 /// <summary>Registers modules with the host's service collection in dependency order.</summary>
 public static class CdaxModuleRegistration
 {
+    /// <summary>Key in <see cref="Exception.Data"/> that holds the id of the module whose registration threw.</summary>
+    public const string FailedComponentIdKey = "Cdax.FailedComponentId";
+
     /// <summary>
     /// The registration step. Validates and orders every module, then registers the enabled ones in dependency order.
     /// A disabled module is validated but not registered. An enabled module that depends on a disabled one fails the start.
     /// Enablement is <c>Cdax:Modules:&lt;id&gt;:Enabled</c>; with no setting it is the manifest's <c>EnabledByDefault</c> (true unless the manifest says otherwise).
     /// </summary>
     /// <exception cref="ComponentGraphException">The graph cannot start.</exception>
+    /// <remarks>Registration is atomic: if a module throws, the collection is restored and the exception is rethrown unchanged.</remarks>
     public static IServiceCollection AddCdaxModules(
         this IServiceCollection services,
         IConfiguration configuration,
@@ -41,9 +45,29 @@ public static class CdaxModuleRegistration
         }
 
         var byId = all.ToDictionary(c => c.Manifest.Id, StringComparer.Ordinal);
+
+        // All or nothing: a module that throws part way through its registrations must not leave half of them behind
+        // (or half of its predecessors'), so the collection is put back as it was before the failure is rethrown.
+        var snapshot = services.ToList();
         foreach (var manifest in ordered.Where(m => enabled.Contains(m.Id)))
         {
-            byId[manifest.Id].AddServices(services, configuration);
+            try
+            {
+                byId[manifest.Id].AddServices(services, configuration);
+            }
+            catch (Exception error) when (error is not OutOfMemoryException)
+            {
+                services.Clear();
+                foreach (var descriptor in snapshot)
+                {
+                    services.Add(descriptor);
+                }
+
+                // Rethrown as is: callers rely on the module's own exception type. The failing module is named in the
+                // exception's data, so the host can say which one refused to register.
+                error.Data[FailedComponentIdKey] = manifest.Id;
+                throw;
+            }
         }
 
         return services;

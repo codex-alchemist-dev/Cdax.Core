@@ -125,4 +125,29 @@ public sealed class ModuleRegistrationTests
 
         Assert.Equal(["a"], Start(modules, Config(("Old:Components:a:Enabled", "false"))));
     }
+
+    private sealed class HalfRegisteringModule(ComponentManifest manifest) : ICdaxModule
+    {
+        public ComponentManifest Manifest { get; } = manifest;
+
+        public void AddServices(IServiceCollection services, IConfiguration configuration)
+        {
+            services.AddSingleton(new Started(Manifest.Id));
+            throw new FormatException("boom");
+        }
+    }
+
+    [Fact]
+    public void A_module_that_throws_leaves_the_collection_as_it_was_and_keeps_its_exception_type()
+    {
+        var services = new ServiceCollection();
+        services.AddSingleton("before");
+
+        var error = Assert.Throws<FormatException>(() => services.AddCdaxModules(
+            Config(), [new FakeModule(M("a")), new HalfRegisteringModule(M("b", ["a"]))]));
+
+        Assert.Equal("b", error.Data[CdaxModuleRegistration.FailedComponentIdKey]);
+        var remaining = Assert.Single(services);
+        Assert.Equal(typeof(string), remaining.ServiceType);
+    }
 }

@@ -1,8 +1,12 @@
+using System.Text.RegularExpressions;
+
 namespace Cdax.Core;
 
 /// <summary>Validates and orders component manifests: checks ids and edges, then sorts them into start order.</summary>
-public static class ComponentGraph
+public static partial class ComponentGraph
 {
+    private const int _maxIdLength = 64;
+
     /// <summary>
     /// Checks ids and self and unknown dependencies. Returns the manifests in dependency order, ties broken by id, so the order
     /// is the same on every start. Hard edges may form cycles: the members of a cycle are listed together, ordered by id. Use
@@ -17,6 +21,7 @@ public static class ComponentGraph
         foreach (var manifest in manifests)
         {
             ArgumentNullException.ThrowIfNull(manifest);
+            CheckShape(manifest);
             if (!byId.TryAdd(manifest.Id, manifest))
             {
                 throw new ComponentGraphException($"Duplicate component id '{manifest.Id}'.");
@@ -82,6 +87,26 @@ public static class ComponentGraph
         var ordered = Order(manifests);
         return Components(ordered.ToDictionary(m => m.Id, StringComparer.Ordinal));
     }
+
+    // Ids are lowercase kebab-case (ComponentManifest.MigrationNamespace relies on it) and the lists are never null:
+    // a bad manifest is a graph error that names the component, not a NullReferenceException or a path-shaped id.
+    private static void CheckShape(ComponentManifest manifest)
+    {
+        if (manifest.Id is null || manifest.Id.Length > _maxIdLength || !IdPattern().IsMatch(manifest.Id))
+        {
+            throw new ComponentGraphException($"Component id '{manifest.Id}' is not lowercase kebab-case of up to {_maxIdLength} characters.");
+        }
+
+        if (manifest.DependsOn is null || manifest.DependsOn.Any(d => d is null) || manifest.Provides is null
+            || (manifest.SoftDependsOn?.Any(d => d is null) ?? false))
+        {
+            throw new ComponentGraphException($"Component '{manifest.Id}' has a null dependency list or entry.");
+        }
+    }
+
+    // \z, not $: in .NET '$' also matches before a trailing newline.
+    [GeneratedRegex("^[a-z][a-z0-9]*(-[a-z0-9]+)*\\z", RegexOptions.CultureInvariant)]
+    private static partial Regex IdPattern();
 
     private static List<ComponentManifest> Flatten(IReadOnlyList<StartGroup> groups)
     {
