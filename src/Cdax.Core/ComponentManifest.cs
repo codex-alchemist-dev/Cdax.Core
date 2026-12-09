@@ -11,7 +11,7 @@ namespace Cdax.Core;
 /// <param name="Provides">Contract names this component implements, for example <c>storage:provider:sqlite</c>.</param>
 /// <param name="SoftDependsOn">
 /// Component ids this one uses when present. A missing soft dependency is not an error: the component runs without that
-/// feature. Soft edges only prefer start order (hard edges decide it), never block, may form cycles, and are re-checked when the target changes state (BAZAAR-COMPONENTS section 4.1). Null means none. Default is hard (<see cref="DependsOn"/>).
+/// feature. Soft edges never set start order (only hard edges do), never block, may form cycles, and are re-checked when the target changes state (BAZAAR-COMPONENTS section 4.1). Null means none. Default is hard (<see cref="DependsOn"/>).
 /// </param>
 /// <param name="Family">
 /// An optional grouping label for related components (for example <c>storage</c>). It has no behaviour: a component may never
