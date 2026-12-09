@@ -56,8 +56,9 @@ public sealed record ComponentManifest(
     public IReadOnlyList<string> Soft => SoftDependsOn ?? [];
 
     /// <summary>
-    /// Migration namespace folder name: the id with <c>-</c> replaced by <c>_</c>, so each component owns its own SQL
-    /// under a name that survives the embedded-resource naming. Ids are kebab-case and cannot contain <c>_</c>, so this is one-to-one.
+    /// Migration namespace folder name: the id with <c>.</c> replaced by <c>__</c> and <c>-</c> by <c>_</c>, so each component owns its own SQL
+    /// under a name that survives the embedded-resource naming. Ids are kebab-case segments joined by dots, cannot contain <c>_</c> and no
+    /// segment starts or ends with <c>-</c>, so this is one-to-one.
     /// </summary>
-    public string MigrationNamespace => Id.Replace('-', '_');
+    public string MigrationNamespace => Id.Replace(".", "__", StringComparison.Ordinal).Replace('-', '_');
 }
